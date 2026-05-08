@@ -1,0 +1,58 @@
+services:
+  nginx:
+    image: nginx:alpine
+    container_name: shortener-nginx
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "9999:9999"
+    depends_on:
+      - api1
+      - api2
+    deploy:
+      resources:
+        limits:
+          cpus: '0.15'
+          memory: 64M
+
+  api1: &api
+    build: ./api
+    container_name: shortener-api1
+    environment:
+      - DB_CONNECTION=Host=db;Database=shortener;Username=postgres;Password=postgres;Pooling=true;MinPoolSize=2;MaxPoolSize=10
+      - INSTANCE_NAME=api1
+    depends_on:
+      - db
+    deploy:
+      resources:
+        limits:
+          cpus: '0.4'
+          memory: 192M
+
+  api2:
+    <<: *api
+    container_name: shortener-api2
+    environment:
+      - DB_CONNECTION=Host=db;Database=shortener;Username=postgres;Password=postgres;Pooling=true;MinPoolSize=2;MaxPoolSize=10
+      - INSTANCE_NAME=api2
+
+  db:
+    image: postgres:18-alpine
+    container_name: shortener-db
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: shortener
+    volumes:
+      - shortener-db-data:/var/lib/postgresql/data
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
+volumes:
+  shortener-db-data:
+
+# Total budget: 0.15 + 0.4 + 0.4 + 0.5 = 1.45 vCPU
+#               64M + 192M + 192M + 256M = 704 MB
+# Sobra: ~0.05 vCPU + ~64 MB para um cache opcional (Redis alpine, in-memory dict, etc.)

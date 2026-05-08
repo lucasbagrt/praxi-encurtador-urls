@@ -1,0 +1,25 @@
+# .NET
+bin/
+obj/
+*.user
+
+# Node / Java
+node_modules/
+target/
+
+# Gatling output
+stress-test/results/
+stress-test/simulations/**/results/
+
+# Runner artifacts
+runner/.cache/
+*.log
+
+# Editor
+.vs/
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db

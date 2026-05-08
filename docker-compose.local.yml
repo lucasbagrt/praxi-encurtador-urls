@@ -1,0 +1,28 @@
+# docker-compose.local.yml — wrapper de self-test para o solver.
+#
+# Uso:  docker compose -f docker-compose.local.yml up --build
+#
+# Sobe um container "runner" que roda runner/score.sh contra
+# participantes/_template/ (default). Para testar sua própria pasta, edite
+# o command abaixo trocando _template pelo seu nickname.
+#
+# Pré-requisitos no host:
+#   - Docker Desktop (Windows/macOS) ou Docker Engine (Linux)
+#   - bash, curl, python3 disponíveis no container `docker:cli` (já vêm)
+#   - O usuário tem que conseguir rodar docker compose nested via socket mount
+#
+# No Windows o socket é `\\.\pipe\docker_engine` exposto pelo Docker Desktop;
+# no Linux/macOS é `/var/run/docker.sock`. Os dois cenários funcionam.
+
+services:
+  runner:
+    image: docker:27-cli
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: >
+      sh -c "
+        apk add --no-cache bash curl python3 docker-cli-compose &&
+        bash runner/score.sh participantes/_template
+      "
