@@ -94,7 +94,7 @@ const latRedirect = new Trend('lat_redirect', true); // só OKs de /r/:code (bas
 const latAll = new Trend('lat_all', true);
 const setupFail = new Gauge('setup_fail'); // 1 = API não ficou saudável, 2 = seed sem nenhum código
 const setupStatus = new Gauge('setup_last_status');
-const seedOk = new Gauge('seed_ok');
+const seedOk = new Gauge('seed_ok'); // codes únicos e válidos do seed
 const auditBase = new Gauge('audit_base');
 const auditCount = new Gauge('audit_count'); // -1 = auditoria falhou
 const clicksSum = new Gauge('clicks_sum'); // soma de `clicks` dos codes do seed após a carga (-1 = falhou)
@@ -202,10 +202,18 @@ export function setup() {
       timeout: '10s',
     });
     status = r.status;
-    const code = r.status === 201 ? shortenCode(r) : null;
-    if (code) {
+    if (r.status !== 201) {
+      ko[`shorten_${classify(r.status)}`].add(1);
+      continue;
+    }
+    const code = shortenCode(r);
+    // Cada POST tem de gerar um code novo e utilizável (sem idempotência por URL).
+    if (code && !codes.includes(code)) {
+      ok.shorten.add(1);
       codes.push(code);
       urls.push(url);
+    } else {
+      ko.shorten_conteudo.add(1);
     }
   }
   seedOk.add(codes.length);
@@ -213,6 +221,22 @@ export function setup() {
     setupFail.add(2);
     setupStatus.add(status);
     exec.test.abort(`seed: nenhum dos ${P.seedCount} POST /shorten retornou 201 com code válido`);
+  }
+
+  // Fase funcional: TODO code do seed tem de redirecionar (301) para a URL original.
+  let good = 0;
+  for (let i = 0; i < codes.length; i++) {
+    const r = http.get(`${BASE}/r/${codes[i]}`, { timeout: '10s' });
+    if (r.status === 301 && r.headers.Location === urls[i]) {
+      ok.redirect.add(1);
+      good++;
+    } else {
+      ko[`redirect_${r.status === 301 ? 'conteudo' : classify(r.status)}`].add(1);
+    }
+  }
+  if (good === 0) {
+    setupFail.add(3);
+    exec.test.abort('nenhum code do seed redireciona para a URL original');
   }
   return { codes, urls };
 }
@@ -309,7 +333,9 @@ export function handleSummary(d) {
     const reason =
       fail === 1
         ? `a API não respondeu 2xx em GET /admin/contagem-codes em ${P.healthS}s (último status: ${st || 'sem resposta'})`
-        : `seed: nenhum dos ${P.seedCount} POST /shorten retornou 201 com campo "code" (último status: ${st || 'sem resposta'}); carga não executada`;
+        : fail === 2
+          ? `seed: nenhum dos ${P.seedCount} POST /shorten retornou 201 com code válido (último status: ${st || 'sem resposta'}); carga não executada`
+          : `seed: nenhum dos ${m('seed_ok', 'value')} codes criados redireciona (301) para a URL original; carga não executada`;
     result = { success: false, functionality_score: 0, performance_score: 0, failure_reason: reason };
   } else {
     let oks = 0;
@@ -354,7 +380,7 @@ export function handleSummary(d) {
     //  - contagem-codes = base + seed + POSTs 201 da carga;
     //  - soma de `clicks` dos codes do seed = redirects 301 servidos;
     //  - /stats final válido para todos os codes do seed.
-    const expected = m('audit_base', 'value') + m('seed_ok', 'value') + m('ok_shorten') + m('ko_shorten_conteudo');
+    const expected = m('audit_base', 'value') + m('ok_shorten') + m('ko_shorten_conteudo');
     const audit = m('audit_count', 'value');
     const served = okRedirect + m('ko_redirect_conteudo');
     const maybeServed = served + m('ko_redirect_rede') + m('ko_redirect_5xx');
@@ -394,6 +420,7 @@ export function handleSummary(d) {
           latency_score: round2(ls),
           throughput_score: round2(ts),
           all_p99_ms: round2(m('lat_all', 'p(99)')),
+          p99_ok_only_ms: round2(m('lat_redirect', 'p(99)')),
           ko_shorten: CLASSES.reduce((s, c) => s + m(`ko_shorten_${c}`), 0),
           ko_redirect: CLASSES.reduce((s, c) => s + m(`ko_redirect_${c}`), 0),
           ko_stats: CLASSES.reduce((s, c) => s + m(`ko_stats_${c}`), 0),
