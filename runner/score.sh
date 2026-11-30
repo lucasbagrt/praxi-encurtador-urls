@@ -10,12 +10,21 @@
 #   1. docker compose config  -> verifica limites (<= 1,5 vCPU e 768 MB no total)
 #   2. override gerado         -> cpuset da solução, sem portas publicadas no host
 #   3. docker compose up -d --build
-#   4. k6 (grafana/k6) na rede do compose: espera saúde, seed, carga de 3 min, auditoria
-#   5. praxi-result.json em $RESULT_FILE (default: ./praxi-result.json na raiz da suíte)
-#   6. docker compose down -v
+#   4. k6 (grafana/k6) na rede do compose: saúde, seed + verificação, carga de 3 min
+#   5. parada limpa e nova subida da solução (sem apagar volumes) + k6 de auditoria
+#   6. praxi-result.json em $RESULT_FILE (default: ./praxi-result.json na raiz da suíte)
+#   7. docker compose down -v
 #
-# Sai 0 sempre que produziu um resultado (inclusive nota 0 por falha da solução);
-# != 0 só em falha de infraestrutura (sem Docker, imagem do k6 indisponível...).
+# Código de saída (decide a cobrança da cota na plataforma):
+#   0   gravou resultado. Inclui TODA falha da solução: compose inválido, limites, build
+#       quebrado, API que não sobe, que trava ou que derruba o gerador -> nota 0 + motivo.
+#   70  erro de AMBIENTE, só em checagens PRÉVIAS, antes de qualquer código ou compose do
+#       participante rodar (Docker indisponível, imagens do k6/jq indisponíveis, avaliação
+#       oficial sem núcleos para isolar). Depois do `up` nada sai com 70, nem falha do k6:
+#       a solução pode provocá-la (ex.: enchendo o disco). NÃO grava resultado; a plataforma não
+#       desconta cota. A causa vai para stderr (failure_log do dono).
+#   2   uso incorreto (erro de configuração da plataforma)
+#   outro  bug do próprio scorer (set -e antes de a solução subir)
 #
 # Requisitos: bash, Docker com Compose >= 2.24. jq é opcional (sem ele, usa a imagem do jq).
 # Variáveis: ver INSTRUCOES.md § "Parâmetros do scorer".
@@ -68,9 +77,18 @@ write_result() {  # write_result <functionality> <performance> <failure_reason>
   cat "$RESULT_OUT"
 }
 reject() { log "✗ $1"; write_result 0 0 "$1"; exit 0; }
+infra() { log "✗ ERRO DE AMBIENTE: $1"; rm -f "$RESULT_OUT"; exit 70; }
 
 [[ -n "$PARTICIPANT_DIR" ]] || { echo "uso: bash runner/score.sh <pasta-do-participante>" >&2; exit 2; }
-docker info >/dev/null 2>&1 || { log "Docker não está acessível"; exit 1; }
+docker info >/dev/null 2>&1 || infra "Docker não está acessível"
+# Imagens do avaliador: baixadas ANTES de qualquer coisa do participante rodar.
+if ! command -v jq >/dev/null 2>&1 && ! docker image inspect "$JQ_IMAGE" >/dev/null 2>&1 &&
+   ! docker pull -q "$JQ_IMAGE" >&2; then
+  infra "não foi possível baixar a imagem do jq ($JQ_IMAGE)"
+fi
+if ! docker image inspect "$K6_IMAGE" >/dev/null 2>&1 && ! docker pull -q "$K6_IMAGE" >&2; then
+  infra "não foi possível baixar a imagem do gerador de carga ($K6_IMAGE)"
+fi
 
 COMPOSE_FILE=""
 for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
@@ -114,7 +132,7 @@ limits=$(jqx -r --argjson maxcpu "$MAX_CPUS" --argjson maxmem "$MAX_MEM_BYTES" '
   | $missing
     + (if $cpu > $maxcpu + 1e-9 then ["total de CPU \($cpu * 1000 | round / 1000) vCPU > \($maxcpu)"] else [] end)
     + (if $mem > $maxmem then ["total de memória \($mem / 1048576 | round) MB > 768 MB"] else [] end)
-  | join("; ")' <"$WORK/compose.json")
+  | join("; ")' <"$WORK/compose.json") || reject "não foi possível ler os limites de recursos do compose"
 [[ -z "$limits" ]] || reject "limites de recursos: $limits"
 
 # Serviço que publica a porta 9999 (o load balancer) e a rede em que ele está.
@@ -141,8 +159,7 @@ else
   log "⚠ PRAXI_SOLVER_CPUSET/PRAXI_LOADGEN_CPUSET foi definido: o gerador de carga disputa CPU com a"
   log "⚠ solução e a nota de performance tende a sair MENOR do que numa máquina isolada."
   if [[ "$MODE" == official ]]; then
-    log "✗ avaliação oficial exige execução isolada: configure TestRunner:SolverCpuset/LoadGenCpuset"
-    exit 1   # erro de infraestrutura, não nota do participante
+    infra "avaliação oficial exige execução isolada: o daemon tem $NCPU CPU(s); configure TestRunner:SolverCpuset/LoadGenCpuset"
   fi
 fi
 
@@ -184,28 +201,46 @@ if ! dc "${COMPOSE_ARGS[@]}" up -d --build >"$WORK/up.log" 2>&1; then
 fi
 
 # ---------------------------------------------------------------- 4. carga
-docker image inspect "$K6_IMAGE" >/dev/null 2>&1 || docker pull -q "$K6_IMAGE" >&2
+# Daqui em diante a solução está no ar e pode provocar qualquer falha: nada aborta por
+# set -e e nenhuma falha vira 70: tudo grava resultado e sai com 0.
+set +e
 k6_env=(-e "TARGET_BASE_URL=http://${LB_SVC}:${LB_TARGET}" -e "PRAXI_MODE=$MODE"
-        -e "PRAXI_CPU_ISOLATED=$ISOLATED" -e "PRAXI_RESULT_PATH=/tmp/praxi-result.json")
+        -e "PRAXI_CPU_ISOLATED=$ISOLATED")
 printf '%s' "$LOAD_ENV" >"$WORK/k6.env"   # semente e perfil: nem argv nem ambiente do compose
-docker rm -f "$K6_NAME" >/dev/null 2>&1 || true
-# shellcheck disable=SC2086  # expansão vazia de propósito quando não há cpuset
-docker create --name "$K6_NAME" --network "$LB_NET" ${LOADGEN_CPUSET:+--cpuset-cpus "$LOADGEN_CPUSET"} \
-  --env-file "$(hostpath "$WORK/k6.env")" "${k6_env[@]}" -w /tmp "$K6_IMAGE" run -q shortener.js >/dev/null
-rm -f "$WORK/k6.env"
-for f in shortener.js url-pool.csv; do
-  docker cp "$(hostpath "$REPO_ROOT/stress-test/$f")" "$K6_NAME:/tmp/$f" >/dev/null
-done
+
+# k6_run <script> <arquivos a copiar...>: cria o contêiner do k6 na rede da solução, copia os
+# arquivos para /tmp, roda e espera. Saída do k6 vai para stderr (failure_log do dono).
+k6_run() {
+  local script=$1 f; shift
+  docker rm -f "$K6_NAME" >/dev/null 2>&1 || true
+  # shellcheck disable=SC2086  # expansão vazia de propósito quando não há cpuset
+  docker create --name "$K6_NAME" --network "$LB_NET" ${LOADGEN_CPUSET:+--cpuset-cpus "$LOADGEN_CPUSET"} \
+    --env-file "$(hostpath "$WORK/k6.env")" "${k6_env[@]}" -w /tmp "$K6_IMAGE" \
+    run -q --log-output=file=/tmp/k6.log --log-format=json "$script" >/dev/null || reject "o gerador de carga não pôde ser criado depois de a solução subir (ex.: disco cheio)"
+  for f in "$@"; do docker cp "$(hostpath "$f")" "$K6_NAME:/tmp/$(basename "$f")" >/dev/null; done
+  docker start -a "$K6_NAME" >&2 || true
+}
 
 log "→ Rodando k6 contra http://${LB_SVC}:${LB_TARGET} (seed + carga de ~3 min)..."
-k6_rc=0
-docker start -a "$K6_NAME" >&2 || k6_rc=$?
-if ! docker cp "$K6_NAME:/tmp/praxi-result.json" "$(hostpath "$WORK/k6-result.json")" >/dev/null 2>&1; then
-  log "✗ k6 terminou com código $k6_rc sem gerar resultado"
-  exit 1
-fi
+k6_run shortener.js "$REPO_ROOT/stress-test/"{lib.js,shortener.js,url-pool.csv}
+docker cp "$K6_NAME:/tmp/load.json" "$(hostpath "$WORK/load.json")" >/dev/null 2>&1 ||
+  reject "o gerador de carga terminou sem resultado durante a carga (a API pode ter derrubado o k6, ex.: respostas gigantes)"
+docker cp "$K6_NAME:/tmp/k6.log" "$(hostpath "$WORK/created.log")" >/dev/null 2>&1 || : >"$WORK/created.log"
+grep -v '"source":"console"' "$WORK/created.log" | tail -n 20 >&2 || true   # avisos do k6, sem as amostras
 
-# ---------------------------------------------------------------- 5. resultado
+# ---------------------------------------------------------------- 5. reinício limpo + auditoria
+if ! grep -q '"setup_fail"' "$WORK/load.json"; then   # setup ok: há o que auditar
+  log "→ Reiniciando a solução (parada limpa, volumes mantidos) para auditar a persistência..."
+  dc "${COMPOSE_ARGS[@]}" stop -t 30 >&2 || true
+  dc "${COMPOSE_ARGS[@]}" start >&2 || true
+fi
+log "→ Auditoria e nota..."
+k6_run audit.js "$REPO_ROOT/stress-test/"{lib.js,audit.js} "$WORK/load.json" "$WORK/created.log"
+rm -f "$WORK/k6.env"
+docker cp "$K6_NAME:/tmp/praxi-result.json" "$(hostpath "$WORK/k6-result.json")" >/dev/null 2>&1 ||
+  reject "a auditoria terminou sem resultado (a API pode ter derrubado o k6)"
+
+# ---------------------------------------------------------------- 6. resultado
 mkdir -p "$(dirname "$RESULT_OUT")"
 cp "$WORK/k6-result.json" "$RESULT_OUT.tmp" && mv -f "$RESULT_OUT.tmp" "$RESULT_OUT"
 log "→ Resultado em $RESULT_OUT"
