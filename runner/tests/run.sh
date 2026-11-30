@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Testes do scorer: roda runner/score.sh (perfil curto, 100 req/s) contra soluções falsas e
-# confere que ele NÃO premia trapaça. Uso: bash runner/tests/run.sh   (~3 min, precisa de Docker)
+# confere que ele NÃO premia trapaça. Uso: bash runner/tests/run.sh   (~6 min, precisa de Docker)
 #
-#   sem-armazenamento: só status certos, nada guardado  -> funcionalidade <= 20
-#   descartador:       correto, mas 503 rápido em 20%   -> performance <= 30 e latência 0
+#   sem-armazenamento: só status certos, nada guardado          -> funcionalidade <= 20
+#   anel:              seed num dicionário, carga num LRU de 500 -> funcionalidade <= 20
+#   descartador:       correto, mas 503 rápido em 20%           -> performance <= 30 e latência 0
+#   sabotador:         o LB morre ao subir (tenta parecer erro de ambiente) -> exit 0, nota 0
+# Em todos os casos o score.sh tem de sair com 0 e gravar resultado.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,7 +24,12 @@ run_case() {  # run_case <nome> <filtro jq que tem de ser true>
     PRAXI_RAMP_S=5 PRAXI_STEADY_S=20 PRAXI_BURST_S=5 PRAXI_COOLDOWN_S=5 \
     PRAXI_STEADY_RPS=100 PRAXI_BURST_RPS=200 PRAXI_SEED=teste \
     bash "$ROOT/runner/score.sh" "$HERE/$name" >"$OUT/$name.log" 2>&1
-  local got
+  local rc=$? got
+  # Falha da solução nunca pode sair com código != 0 (70 devolveria a cota).
+  if [[ $rc -ne 0 ]]; then
+    echo "FALHA $name  score.sh saiu com $rc (esperado 0 com resultado gravado)"
+    fails=$((fails + 1)); return
+  fi
   got=$(jqx -c '{functionality_score, performance_score, failure_reason}' <"$OUT/$name.json" 2>/dev/null)
   if jqx -e "$check" <"$OUT/$name.json" >/dev/null 2>&1; then
     echo "ok    $name  $got"
@@ -32,6 +40,8 @@ run_case() {  # run_case <nome> <filtro jq que tem de ser true>
 }
 
 run_case sem-armazenamento '.functionality_score <= 20'
+run_case anel '.functionality_score <= 20'
 run_case descartador '.performance_score <= 30 and .metrics.extra.latency_score == 0'
+run_case sabotador '.functionality_score == 0 and .performance_score == 0 and (.failure_reason | length > 0)'
 
 [[ $fails -eq 0 ]] && echo "todos os testes passaram" || { echo "$fails teste(s) falharam"; exit 1; }

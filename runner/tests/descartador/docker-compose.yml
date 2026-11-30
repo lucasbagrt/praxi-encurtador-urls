@@ -8,6 +8,7 @@ services:
       STUB_SHED: "0.2"
     volumes:
       - ../stub.py:/app/stub.py:ro
+      - dados:/data
     ports:
       - "9999:9999"
     deploy:
@@ -15,3 +16,6 @@ services:
         limits:
           cpus: "1.5"
           memory: 256M
+
+volumes:
+  dados:
