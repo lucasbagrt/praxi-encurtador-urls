@@ -301,7 +301,7 @@ A primeira versão desta suíte usava a imagem `denvazh/gatling:3.9.5`, que não
 | gerador e solução sem separação de CPU | `cpuset` separado quando há ≥ 4 CPUs | o gerador não disputa CPU com a solução |
 | limites de CPU/memória só documentados | verificados no compose; fora do envelope = nota 0 | a regra existia mas não era aplicada |
 
-**Dificuldade.** Com Gatling a nota nunca chegou a ser medida, e o perfil e as fórmulas não mudaram. O que muda na prática é a medição honesta do burst: em modelo aberto, uma solução que não aguenta 2.000 req/s acumula fila e o p99 de `/r/:code` sobe para a casa de 1 s, em vez de o gerador "esperar" por ela. Medido numa máquina de desenvolvimento (Docker Desktop, 16 CPUs, solução isolada nos núcleos 0-1): a solução de exemplo tira 100/99 só com ramp + steady de 1.000 req/s (p99 56 ms), mas 80–88 de funcionalidade e 20–30 de performance no perfil completo (p99 1,2–2,7 s no burst, 22–36 mil requisições não enviadas).
+**Dificuldade.** Com Gatling a nota nunca chegou a ser medida, e o perfil e as fórmulas não mudaram. O que muda na prática é a medição honesta do burst: em modelo aberto, uma solução que não aguenta 2.000 req/s acumula fila e o p99 de `/r/:code` sobe para a casa de 1 s, em vez de o gerador "esperar" por ela. Medido numa máquina de desenvolvimento (Docker Desktop, 16 CPUs, solução isolada nos núcleos 0-1): a solução de exemplo tira 100/99 só com ramp + steady de 1.000 req/s (p99 56 ms), mas 63–88 de funcionalidade e 6–30 de performance no perfil completo em 5 rodadas (p99 de segundos no burst, 22–67 mil requisições não enviadas; a variação acompanha a carga de outros contêineres no mesmo Docker).
 
 ---
 
