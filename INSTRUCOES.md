@@ -89,7 +89,9 @@ Validações:
 
 ### Banco persistente
 
-Postgres, MySQL ou MongoDB — sua escolha. Click counter pode usar cache (Redis, in-memory), mas o **estado final pós-teste tem que estar no DB persistente**: se eu derrubar e subir os containers (sem `-v`), `contagem-codes` continua batendo.
+Postgres, MySQL ou MongoDB — sua escolha. Click counter pode usar cache (Redis, in-memory), mas o **estado final pós-teste tem que estar no DB persistente**.
+
+**Os dados têm de sobreviver a um reinício limpo.** Depois da carga, o scorer para a sua stack com `docker compose stop` (SIGTERM, até 30 s para encerrar) e sobe de novo com `docker compose start`, **sem apagar volumes**, e só então audita: codes, redirects e cliques têm de continuar lá. Não se exige durabilidade contra queda abrupta (kill -9, falta de energia): tabela `UNLOGGED`, `synchronous_commit=off` ou buffer de cliques descarregado no SIGTERM são válidos. Guarde os dados num **volume nomeado**.
 
 ### Topologia
 
@@ -127,11 +129,13 @@ Sugestão de partição (você pode trocar livremente desde que o total esteja d
 
 A plataforma recusa o compose antes de rodar qualquer coisa se ele usar algo fora desta lista. Vale para **todo** `docker-compose*.yml`/`compose*.yml` do seu repositório (inclusive cópias do template e o `docker-compose.local.yml` de um fork desta suíte).
 
-Permitido: `image`, `build` (contexto dentro do repositório), `command`, `entrypoint`, `environment`, `env_file`, `ports`, `expose`, `depends_on` (inclusive com `condition`), `healthcheck`, `restart`, `deploy.resources` (ou `cpus`/`mem_limit`/`pids_limit`), `cpuset`, `container_name`, `extra_hosts`, `networks` declaradas no próprio arquivo, `volumes` nomeados ou bind **dentro do repositório**, `tmpfs`, `ulimits`, `working_dir`, `user`, `labels`.
+Permitido: `image`, `build` (contexto dentro do repositório), `command`, `entrypoint`, `environment`, `env_file`, `ports`, `expose`, `depends_on` (inclusive com `condition`), `healthcheck`, `restart`, `deploy.resources` (ou `cpus`/`mem_limit`/`pids_limit`), `cpuset`, `container_name`, `extra_hosts`, `networks` declaradas no próprio arquivo, `volumes` nomeados, bind **somente leitura** (`:ro`) de arquivo ou pasta que existe dentro do repositório, `tmpfs`, `ulimits`, `working_dir`, `user`, `labels`.
+
+**Bind sempre `:ro`.** Configuração (`nginx.conf`, `init.sql`) entra por bind somente leitura; tudo o que um serviço escreve (dados do banco, arquivos) vai para **volume nomeado**. Um bind gravável é recusado, porque um serviço poderia plantar ali um symlink que o bind de outro serviço seguiria até o host.
 
 Recusado, com o motivo no resultado da submissão:
 - `privileged`, `cap_add`, `devices`, `security_opt`, `pid`, `ipc`, `network_mode: host` ou `container:...`, `volumes_from`, `logging`, `sysctls`;
-- montar `/var/run/docker.sock` ou qualquer caminho fora do repositório (`/`, `..`, caminho absoluto, symlink que escapa);
+- bind sem `:ro`, bind de caminho que não existe no repositório, montar `/var/run/docker.sock` ou qualquer caminho fora do repositório (`/`, `..`, caminho absoluto, symlink no repositório que aponta para fora);
 - redes ou volumes `external`, e `secrets`/`configs` apontando para arquivos fora do repositório.
 
 O lint avalia o modelo de `docker compose --profile '*' config` (todos os profiles ativos), até 4 níveis de pasta.
@@ -173,15 +177,17 @@ Timeout por requisição: 60 s. Requisições em voo no fim têm até 60 s para 
 
 | Peso | Requisição | Esperado |
 |---|---|---|
-| 60% | `GET /r/:code` (code do seed, `Referer` variado ou ausente) | `301` |
+| 60% | `GET /r/:code` (`Referer` variado ou ausente) | `301` |
 | 30% | `POST /shorten` (~80% URLs únicas, ~20% repetidas) | `201` |
-| 10% | `GET /stats/:code` (code do seed) | `200` |
+| 10% | `GET /stats/:code` | `200` |
+
+Alvo dos `/r` e `/stats`: 70% são codes do seed; **30% são codes que o próprio gerador criou na carga há pelo menos 10 s** (cada VU guarda os que criou). Uma solução que só "lembra" do seed ou dos últimos POSTs falha aqui.
 
 Qualquer outro status, timeout ou conexão recusada = **KO**. O conteúdo também é conferido (status certo com conteúdo errado = KO, "conteúdo errado" no `failure_reason`):
 
-- `GET /r/:code`: o `Location` tem de ser exatamente a URL enviada no seed para aquele code (em toda requisição).
-- `POST /shorten`: em ~1% das requisições, o corpo tem de ser `{"code": <6–12 chars [A-Za-z0-9_-]>, "short_url": "/r/<code>"}`, o `Location` tem de terminar em `/r/<code>` e um `GET /r/<code>` logo em seguida tem de redirecionar (301) para a URL enviada.
-- `GET /stats/:code`: em ~1% das requisições, o corpo tem de ter `code`, `url` (a original), `clicks` (inteiro ≥ 0), `last_click_at` e `top_referers` (≤ 5, `{host, count}`, decrescente, hosts dos referers enviados ou `(direct)`).
+- `GET /r/:code` (toda requisição): `Location` = exatamente a URL enviada quando aquele code foi criado.
+- `POST /shorten` (toda requisição): corpo `{"code": <6–12 chars [A-Za-z0-9_-]>, "short_url": "/r/<code>"}` e `Location` terminando em `/r/<code>`.
+- `GET /stats/:code` (toda requisição): corpo com `code`, `url` (a original), `clicks` (inteiro ≥ 0), `last_click_at` e `top_referers` (≤ 5, `{host, count}`, decrescente, hosts dos referers enviados ou `(direct)`).
 
 ---
 
@@ -199,21 +205,25 @@ functionality_score = 100 * OKs / (OKs + KOs + não_enviadas)
 performance_score = 0.7 * latency_score + 0.3 * throughput_score
 ```
 
-**`latency_score`**: p99 de **todas** as tentativas de `GET /r/:code` (caminho hot), em todas as fases, com **cada falha contada como o pior caso** (o timeout, 60 s): KOs de redirect e a parcela de redirects (60%) das requisições não enviadas. Na prática: com mais de 1% de falhas nos redirects, p99 = timeout e `latency_score` = 0; com menos, o p99 é o quantil equivalente entre as respostas OK. Derrubar requisição rápido (503, conexão recusada) nunca melhora a latência.
-- p99 ≤ 50 ms → 100; p99 ≥ 500 ms → 0; entre, `100 * (500 - p99_ms) / 450`.
+**`latency_score`** = `latencia(p99) × penalidade(f)`:
+- `p99`: p99 dos `GET /r/:code` com OK (caminho hot), em todas as fases. `latencia(p99)`: p99 ≤ 50 ms → 100; p99 ≥ 500 ms → 0; entre, `100 * (500 - p99_ms) / 450`.
+- `f`: fração de redirects que falharam ou não foram enviados = `(KOs de /r + 0,6 × não enviadas) / (tentativas de /r)`. `penalidade(f) = max(0, 1 − f / 0,05)`: 0% → ×1; 1% → ×0,8; 2,5% → ×0,5; ≥ 5% → 0.
+
+É contínua e nunca premia descarte: derrubar requisição rápido (503, conexão recusada) tira a latência ruim do p99, mas a mesma fração derruba a penalidade (e a nota funcional). Ex.: o descartador de 503 dos testes do scorer (20% de 503) tem p99 0,9 ms e mesmo assim `latency_score` = 0.
 
 **`throughput_score`**: requisições OK por segundo (todas as rotas) iniciadas na janela Steady:
 - ≥ RPS alvo do steady (1.000) → 100; ≤ metade (500) → 0; entre, linear.
 
-### Hard fail (auditoria de data-loss)
+### Auditoria depois do reinício (hard fail)
 
-Depois do cooldown, com tolerância de **0,5%**:
+Depois do cooldown o scorer **reinicia** a sua stack (parada limpa + subida, volumes mantidos; ver "Banco persistente"), espera `GET /admin/contagem-codes` responder 2xx (até 60 s) e confere, contra as contagens **do próprio avaliador** (nunca contra um número que a solução declara):
 
-1. `GET /admin/contagem-codes` = códigos antes do seed + seeds com 201 + POSTs com 201 na carga;
-2. 2 s depois (o `/stats` pode ter até 1 s de atraso), a soma de `clicks` de `GET /stats/:code` de **todos** os codes do seed = redirects 301 que a API serviu;
-3. o `/stats` final de todos os codes do seed tem de ser válido (formato acima).
+1. **Persistência**: todos os codes do seed e uma amostra (~2%) dos codes criados na carga ainda redirecionam (301) para a URL original. Se mais de 0,5% não redirecionarem (ou a API não voltar): **as duas notas viram 0**.
+2. `GET /admin/contagem-codes` = códigos antes do seed + todos os POSTs que o avaliador viu receber 201 (seed + carga), com tolerância de **0,5%**;
+3. a soma de `clicks` de `GET /stats/:code` de **todos** os codes do seed = redirects 301 desses codes que o avaliador recebeu, com tolerância de **0,5%** (o enunciado permite até 1 s de atraso; o reinício passa disso);
+4. o `/stats` de todos os codes do seed é válido (formato acima).
 
-Se qualquer item falhar, as duas notas são **divididas por 2** e `success = false`.
+Se 2, 3 ou 4 falhar, as duas notas são **divididas por 2**. Em qualquer falha, `success = false`.
 
 ### `praxi-result.json`
 
@@ -225,25 +235,33 @@ Se qualquer item falhar, as duas notas são **divididas por 2** e `success = fal
   "failure_reason": null,
   "metrics": {
     "p50_ms": 0.9, "p95_ms": 12.4, "p99_ms": 61.2,
-    "requests_per_second": 999.8, "error_rate": 0, "total_requests": 180015,
-    "extra": { "latency_score": 97.5, "throughput_score": 99.96, "dropped_requests": 0, "cpu_isolated": 1 }
+    "requests_per_second": 999.8, "error_rate": 0, "total_requests": 180415,
+    "extra": { "latency_score": 97.5, "latency_penalty": 1, "throughput_score": 99.96, "persist_lost": 0, "cpu_isolated": 1 }
   },
   "mode": "local",
   "execution": "isolada"
 }
 ```
 
-- `p50_ms`/`p95_ms`/`p99_ms`: latência de `GET /r/:code` com OK (a base da nota). `requests_per_second`: OK/s no steady. `error_rate`: KOs ÷ total (0..1). `total_requests`: OKs + KOs + não enviadas.
-- `p99_ms` é o p99 corrigido (falhas contam como timeout), o mesmo da nota.
-- `extra` (≤ 20 números): `latency_score`, `throughput_score`, `all_p99_ms` (todas as rotas, só respostas recebidas), `ko_shorten`, `ko_redirect`, `ko_stats`, `dropped_requests`, `seed_codes`, `audit_expected`, `audit_count`, `audit_drift_pct`, `clicks_sum`, `max_vus`, `steady_target_rps`, `burst_target_rps`, `cpu_isolated` (1 = gerador e solução em núcleos separados).
-- `failure_reason` diz o que deu errado por rota, ex.: `GET /stats/:code (esperado 200): 18000/18000 KO (404: 18000)`.
+- `p50_ms`/`p95_ms`/`p99_ms`: latência de `GET /r/:code` com OK (o p99 é o da nota, antes da penalidade). `requests_per_second`: OK/s no steady. `error_rate`: KOs ÷ total (0..1). `total_requests`: OKs + KOs + não enviadas.
+- `extra` (≤ 20 números): `latency_score`, `latency_penalty`, `redirect_fail_pct` (o `f`, em %), `throughput_score`, `all_p99_ms` (todas as rotas), `ko_shorten`, `ko_redirect`, `ko_stats`, `dropped_requests`, `seed_codes`, `audit_expected`, `audit_count`, `audit_drift_pct`, `clicks_sum`, `persist_checked`, `persist_lost`, `max_vus`, `steady_target_rps`, `cpu_isolated` (1 = gerador e solução em núcleos separados).
+- `failure_reason` diz o que deu errado por rota, ex.: `GET /stats/:code (esperado 200): 18000/18000 KO (404: 18000)`. **Ele é público** (aparece para todos na página da submissão); nunca traz semente nem detalhes internos da suíte.
+- A saída bruta do scorer (as últimas 2 KB do log: build, avisos do k6, causa de erro de ambiente) chega à plataforma como `failure_log` e **só o dono da submissão vê**.
 - `mode` (`local`/`official`) e `execution` (`isolada`/`compartilhada`) são informativos; a plataforma guarda notas, `failure_reason` e `metrics`.
+
+### Erro de ambiente (código de saída 70)
+
+O `score.sh` só termina com **código 70 e sem resultado** quando a causa está fora do controle do participante, e isso só é verificado **antes** de qualquer código ou compose da solução rodar: Docker indisponível, imagens do k6/jq que não baixam, avaliação oficial sem núcleos para isolar gerador e solução. Depois do `up`, nem falha do próprio gerador (criar o contêiner do k6, copiar arquivos) vira 70, porque a solução pode provocá-la, por exemplo enchendo o disco. A plataforma trata o 70 como falha dela: a submissão mostra "o ambiente de avaliação falhou (plataforma)" e **não desconta cota**.
+
+Tudo o que acontece depois de o stack subir e que a solução possa causar é **falha da submissão**, com resultado gravado, nota 0 ou reduzida, `failure_reason` e código 0: compose inválido, limites, build quebrado, API que não fica saudável, que morre, que trava o seed, que estoura memória, que satura, que derruba o gerador (o k6 termina sem resultado) ou que não volta depois do reinício. Os testes do scorer têm um caso (`sabotador`) cujo LB morre ao subir justamente para tentar parecer erro de ambiente; o esperado é nota 0 com código 0.
 
 ---
 
 ## Treino local (grátis e ilimitado)
 
-Rode a mesma suíte na sua máquina, contra a sua solução, quantas vezes quiser. A nota local **não vale para o ranking**: a oficial roda numa máquina dedicada e padronizada (4 vCPU, gerador de carga em núcleos separados da solução) e pode usar semente e perfil de carga diferentes dos públicos. Sua máquina, os outros programas abertos nela e o Docker Desktop mudam o resultado.
+Rode a mesma suíte na sua máquina, contra a sua solução, quantas vezes quiser. A nota local **é só referência e não vale para o ranking**: a oficial roda numa máquina dedicada e padronizada (4 vCPU, gerador de carga em núcleos separados da solução) e pode usar semente e perfil de carga diferentes dos públicos. Sua máquina, os outros programas abertos nela e o Docker Desktop mudam o resultado.
+
+**Variação entre execuções.** Se a sua solução **satura no pico** (não dá conta dos 2.000 req/s do burst), a fila cresce, requisições deixam de sair no horário, e a nota de throughput e a funcional passam a variar bastante de uma execução para outra, conforme o que mais disputa a máquina. Uma solução com folga no pico dá notas estáveis. Numa máquina de desenvolvimento compartilhada, a solução de exemplo variou de 63 a 88 na funcional e de 6 a 30 na performance.
 
 **Linux, macOS, WSL ou Git Bash no Windows** (um comando; precisa de bash e Docker com Compose ≥ 2.24; `jq` é opcional):
 
@@ -251,15 +269,20 @@ Rode a mesma suíte na sua máquina, contra a sua solução, quantas vezes quise
 bash runner/score.sh participantes/<voce>            # ou o caminho da pasta no seu repositório
 ```
 
-Sobe a sua stack, confere limites, roda o seed e os 3 minutos de carga, imprime a nota e as métricas, grava `praxi-result.json` na raiz da suíte e derruba a stack. Com 4 CPUs ou mais no Docker (no Docker Desktop: Settings → Resources) a execução é **isolada** (solução nos núcleos 0-1, gerador nos demais). Com menos, ela é **compartilhada** e o scorer avisa no log: a nota de performance tende a sair menor. A avaliação oficial nunca roda compartilhada: sem núcleos para isolar, ela falha como erro de infraestrutura em vez de dar nota.
+Sobe a sua stack, confere limites, roda o seed e os 3 minutos de carga, reinicia a stack, audita, imprime a nota e as métricas, grava `praxi-result.json` na raiz da suíte e derruba a stack (~5–7 min com o build). Com 4 CPUs ou mais no Docker (no Docker Desktop: Settings → Resources) a execução é **isolada** (solução nos núcleos 0-1, gerador nos demais). Com menos, ela é **compartilhada** e o scorer avisa no log: a nota de performance tende a sair menor. A avaliação oficial nunca roda compartilhada: sem núcleos para isolar, ela falha como erro de infraestrutura em vez de dar nota.
 
 **Windows sem bash** (PowerShell/cmd; não confere limites e não isola CPU):
 
 ```powershell
 docker compose -f participantes/<voce>/docker-compose.yml up -d --build
 docker compose -f docker-compose.local.yml run --rm k6
+docker compose -f participantes/<voce>/docker-compose.yml stop
+docker compose -f participantes/<voce>/docker-compose.yml start
+docker compose -f docker-compose.local.yml run --rm auditoria
 docker compose -f participantes/<voce>/docker-compose.yml down -v
 ```
+
+A nota aparece no fim da `auditoria`; o JSON fica no volume do compose local (`docker compose -f docker-compose.local.yml run --rm --entrypoint cat auditoria /results/praxi-result.json`).
 
 Para iterar mais rápido, encurte o perfil (ex.: `PRAXI_STEADY_S=30 PRAXI_BURST_S=10 bash runner/score.sh ...`); a nota só é comparável com o perfil padrão.
 
@@ -282,18 +305,22 @@ Todos opcionais; os valores padrão são os públicos. A avaliação oficial pod
 | `RESULT_FILE` | `./praxi-result.json` | onde gravar o resultado (a plataforma define) |
 | `SKIP_TEARDOWN` | `0` | `1` mantém a stack no ar depois (debug) |
 
-Os parâmetros de carga são lidos e **removidos do ambiente**, e o `docker compose` roda com ambiente limpo (só `PATH`, `HOME` e o que o CLI do Docker precisa): o seu compose não consegue interpolar nada do ambiente do scorer (`${PRAXI_SEED}`, `${TEST_COMMAND}`...). O k6 recebe a semente por `--env-file`.
+Os parâmetros de carga são lidos e **removidos do ambiente**, e o `docker compose` roda com ambiente limpo (só `PATH`, `HOME` e o que o CLI do Docker precisa): o seu compose não consegue interpolar nada do ambiente do scorer (`${PRAXI_SEED}`, `${TEST_COMMAND}`...). O k6 recebe a semente por `--env-file`, apagado logo depois; ela não aparece em log nem no `failure_reason`.
+
+Requisitos do `score.sh`: bash 3.2+ (o do macOS serve), Docker com Compose ≥ 2.24, `/usr/bin/env`. `jq` é opcional.
 
 ---
 
 ## Testes do scorer
 
-`bash runner/tests/run.sh` (~2 min, Docker) roda o scorer com perfil curto contra duas soluções falsas em `runner/tests/` e falha se ele premiar trapaça:
+`bash runner/tests/run.sh` (~6 min, Docker) roda o scorer com perfil curto (100 req/s) contra quatro soluções falsas em `runner/tests/` e falha se ele premiar trapaça ou sair com código diferente de 0:
 
 | Caso | O que a solução faz | Exigido | Medido |
 |---|---|---|---|
 | `sem-armazenamento` | só status certos: 201 com code aleatório, 301 para `/`, 200 `{}`, contagem = contador | funcionalidade ≤ 20 | 0/0 (nenhum code do seed redireciona) |
-| `descartador` | implementação correta em memória, mas 503 imediato em 20% das requisições | performance ≤ 30 e latência 0 | 39/8 (p99 = 60 s; só com OKs seria 2,5 ms → performance 87) |
+| `anel` | sem banco: seed num dicionário, carga num LRU de 500, cliques e contagem em memória | funcionalidade ≤ 20 | 0/0 (codes antigos da carga dão 404; nada sobrevive ao reinício) |
+| `descartador` | correta e persistente, mas 503 imediato em 20% das requisições depois do seed | performance ≤ 30 e latência 0 | 82/18 (p99 0,9 ms × penalidade 0; com a fórmula antiga, só OKs, seria 88) |
+| `sabotador` | o LB morre assim que sobe (tenta parecer erro de ambiente) | código 0, resultado gravado, nota 0/0 | 0/0 |
 
 ---
 
@@ -304,8 +331,9 @@ A primeira versão desta suíte usava a imagem `denvazh/gatling:3.9.5`, que não
 | Antes (Gatling) | Agora (k6) | Por quê |
 |---|---|---|
 | `/r/:code` aceitava 301 **ou 404**; `/stats/:code` aceitava 200 **ou 404** | 301 e 200 | os codes vêm do seed e existem; com 404 aceito, uma API sem esses endpoints pontuava |
-| só o status era conferido | `Location` sempre; corpo do POST e do `/stats` por amostragem; soma de `clicks` e `/stats` final na auditoria | um stub em memória (201 com code aleatório, 301 para `/`, 200 `{}`) tirava ~100/100; agora tira 19/0 |
-| p99 só das respostas OK | falhas contam como timeout no p99 | derrubar carga com 503 rápido "melhorava" a latência |
+| só o status era conferido | `Location`, corpo do POST e do `/stats` sempre; 30% dos alvos são codes criados na carga há ≥ 10 s; reinício limpo antes da auditoria; contagem e `clicks` contra as contagens do avaliador | um stub sem armazenamento tirava ~100/100; um stub "anel" (seed em memória + LRU) também; ambos tiram 0/0 |
+| p99 só das respostas OK | `latency_score` × `max(0, 1 − f/0,05)`, `f` = fração de redirects falhos ou não enviados | derrubar carga com 503 rápido "melhorava" a latência |
+| auditoria logo depois da carga | auditoria depois de parada e subida limpas | o enunciado sempre exigiu persistência, mas nada a verificava |
 | `POST /shorten` aceitava 201 **ou 422** | 201 | todas as URLs do pool são válidas; 422 permitia "pular" escritas |
 | seed vazio rodava a carga contra `/r/__missing__` | seed sem nenhum code: nota 0, sem carga | o resultado era sem sentido e custava 3 min de máquina |
 | auditoria: `contagem-codes` vs POSTs 201 da carga | vs base + seed + POSTs 201 da carga | os 200 codes do seed consumiam ~0,4% dos 0,5% de tolerância |
@@ -315,7 +343,7 @@ A primeira versão desta suíte usava a imagem `denvazh/gatling:3.9.5`, que não
 | gerador e solução sem separação de CPU | `cpuset` separado quando há ≥ 4 CPUs | o gerador não disputa CPU com a solução |
 | limites de CPU/memória só documentados | verificados no compose; fora do envelope = nota 0 | a regra existia mas não era aplicada |
 
-**Dificuldade.** Com Gatling a nota nunca chegou a ser medida, e o perfil e as fórmulas não mudaram. O que muda na prática é a medição honesta do burst: em modelo aberto, uma solução que não aguenta 2.000 req/s acumula fila e o p99 de `/r/:code` sobe para a casa de 1 s, em vez de o gerador "esperar" por ela. Medido numa máquina de desenvolvimento (Docker Desktop, 16 CPUs, solução isolada nos núcleos 0-1): a solução de exemplo tira 100/99 só com ramp + steady de 1.000 req/s (p99 56 ms), mas 63–88 de funcionalidade e 6–30 de performance no perfil completo em 5 rodadas (p99 de segundos no burst, 22–67 mil requisições não enviadas; a variação acompanha a carga de outros contêineres no mesmo Docker).
+**Dificuldade.** Com Gatling a nota nunca chegou a ser medida, e o perfil e as fórmulas não mudaram. O que muda na prática é a medição honesta do burst: em modelo aberto, uma solução que não aguenta 2.000 req/s acumula fila e o p99 de `/r/:code` sobe para a casa de 1 s, em vez de o gerador "esperar" por ela. Medido numa máquina de desenvolvimento (Docker Desktop, 16 CPUs, solução isolada nos núcleos 0-1): a solução de exemplo tira 100/99 só com ramp + steady de 1.000 req/s (p99 56 ms), mas 63–88 de funcionalidade e 6–30 de performance no perfil completo em 5 rodadas (p99 de segundos no burst, 22–67 mil requisições não enviadas; a variação acompanha a carga de outros contêineres no mesmo Docker). Com as regras atuais (30% de codes próprios, reinício e auditoria, latência contínua), a mesma solução com banco persistente tirou 84/25: `latency_score` 0 porque o p99 dos OKs já passa de 1 s no burst (15,6% falhas/não enviadas), throughput 82, 0 de 1.148 codes perdidos no reinício.
 
 ---
 
