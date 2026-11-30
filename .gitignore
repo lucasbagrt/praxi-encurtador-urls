@@ -7,9 +7,10 @@ obj/
 node_modules/
 target/
 
-# Gatling output
+# Scorer output
 stress-test/results/
-stress-test/simulations/**/results/
+stress-test/praxi-result.json
+praxi-result.json
 
 # Runner artifacts
 runner/.cache/

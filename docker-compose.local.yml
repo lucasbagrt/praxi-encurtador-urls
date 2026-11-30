@@ -1,28 +1,30 @@
-# docker-compose.local.yml — wrapper de self-test para o solver.
+# docker-compose.local.yml: treino local SEM bash (ex.: Windows sem Git Bash/WSL).
 #
-# Uso:  docker compose -f docker-compose.local.yml up --build
+# Roda só o gerador de carga (k6) contra a sua solução já no ar em localhost:9999:
 #
-# Sobe um container "runner" que roda runner/score.sh contra
-# participantes/_template/ (default). Para testar sua própria pasta, edite
-# o command abaixo trocando _template pelo seu nickname.
+#   docker compose -f participantes/<voce>/docker-compose.yml up -d --build
+#   docker compose -f docker-compose.local.yml run --rm k6
+#   docker compose -f participantes/<voce>/docker-compose.yml down -v
 #
-# Pré-requisitos no host:
-#   - Docker Desktop (Windows/macOS) ou Docker Engine (Linux)
-#   - bash, curl, python3 disponíveis no container `docker:cli` (já vêm)
-#   - O usuário tem que conseguir rodar docker compose nested via socket mount
+# O resultado fica em stress-test/praxi-result.json.
 #
-# No Windows o socket é `\\.\pipe\docker_engine` exposto pelo Docker Desktop;
-# no Linux/macOS é `/var/run/docker.sock`. Os dois cenários funcionam.
+# Este atalho NÃO verifica os limites de recursos nem separa a CPU do gerador da CPU da
+# solução, e passa pela porta publicada do host. Use `bash runner/score.sh` quando puder:
+# é o mesmo caminho da avaliação oficial. Resolve host.docker.internal sem configuração
+# no Docker Desktop (Windows/macOS); no Linux use o score.sh.
+#
+# Segue as regras do lint de compose da plataforma (sem docker.sock, sem rede do host,
+# só bind relativo dentro do repositório), então pode ficar no seu fork sem ser recusado.
 
 services:
-  runner:
-    image: docker:27-cli
-    working_dir: /workspace
+  k6:
+    image: grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8
+    working_dir: /scripts
+    command: ["run", "-q", "shortener.js"]
+    environment:
+      TARGET_BASE_URL: ${TARGET_BASE_URL:-http://host.docker.internal:9999}
+      PRAXI_RESULT_PATH: /scripts/praxi-result.json
+      PRAXI_MODE: local
+      PRAXI_CPU_ISOLATED: "0"
     volumes:
-      - .:/workspace
-      - /var/run/docker.sock:/var/run/docker.sock
-    command: >
-      sh -c "
-        apk add --no-cache bash curl python3 docker-cli-compose &&
-        bash runner/score.sh participantes/_template
-      "
+      - ./stress-test:/scripts

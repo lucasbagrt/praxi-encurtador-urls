@@ -1,7 +1,6 @@
 services:
   nginx:
     image: nginx:alpine
-    container_name: shortener-nginx
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     ports:
@@ -17,7 +16,6 @@ services:
 
   api1: &api
     build: ./api
-    container_name: shortener-api1
     environment:
       - DB_CONNECTION=Host=db;Database=shortener;Username=postgres;Password=postgres;Pooling=true;MinPoolSize=2;MaxPoolSize=10
       - INSTANCE_NAME=api1
@@ -31,14 +29,12 @@ services:
 
   api2:
     <<: *api
-    container_name: shortener-api2
     environment:
       - DB_CONNECTION=Host=db;Database=shortener;Username=postgres;Password=postgres;Pooling=true;MinPoolSize=2;MaxPoolSize=10
       - INSTANCE_NAME=api2
 
   db:
     image: postgres:18-alpine
-    container_name: shortener-db
     environment:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: shortener
