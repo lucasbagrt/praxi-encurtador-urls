@@ -11,25 +11,30 @@ import { BASE, P, OPS, CLASSES, REFERERS, OFFICIAL, CPU_ISOLATED, env, headers, 
 
 const RESULT_PATH = env('PRAXI_RESULT_PATH', '/tmp/praxi-result.json');
 const LOAD = JSON.parse(open(env('PRAXI_LOAD_PATH', '/tmp/load.json')));
-const CREATED = (() => {
+// Amostras da carga (log JSON do k6): {c,u} = code criado; {h} = 301 servido para ele;
+// {m} = resposta incerta (timeout/5xx: o clique pode ou não ter sido contado).
+const CREATED = [];
+const HITS = {};
+const MAYBE = {};
+(() => {
   let text = '';
   try {
     text = open(env('PRAXI_CREATED_LOG', '/tmp/created.log'));
   } catch (_) {
-    return [];
+    return;
   }
-  const out = [];
   for (const line of text.split('\n')) {
     try {
       const l = JSON.parse(line);
       if (l.source !== 'console') continue;
       const e = JSON.parse(l.msg);
-      if (typeof e.c === 'string' && typeof e.u === 'string') out.push(e);
+      if (typeof e.c === 'string' && typeof e.u === 'string') CREATED.push(e);
+      else if (typeof e.h === 'string') HITS[e.h] = (HITS[e.h] || 0) + 1;
+      else if (typeof e.m === 'string') MAYBE[e.m] = (MAYBE[e.m] || 0) + 1;
     } catch (_) {
       /* linha que não é amostra */
     }
   }
-  return out;
 })();
 
 export const options = {
@@ -55,6 +60,22 @@ export function setup() {
     if (b === null) statsBad++;
     else clicks += b.clicks;
   }
+  // 1b) /stats dos codes amostrados da carga: clicks contra os 301 que o gerador recebeu.
+  let loadClicks = 0;
+  let loadHits = 0;
+  let loadMaybe = 0;
+  let loadStatsBad = 0;
+  for (const e of CREATED) {
+    const s = http.get(`${BASE}/stats/${e.c}`, { timeout: '10s', responseType: 'text', headers: headers() });
+    const b = s.status === 200 ? statsValid(s, e.c, e.u) : null;
+    if (b === null) {
+      loadStatsBad++;
+      continue;
+    }
+    loadClicks += b.clicks;
+    loadHits += HITS[e.c] || 0;
+    loadMaybe += MAYBE[e.c] || 0;
+  }
   // 2) Persistência: codes do seed e amostras da carga ainda redirecionam para a URL original.
   let lost = 0;
   const all = seed.codes.map((c, i) => ({ c, u: seed.urls[i] })).concat(CREATED);
@@ -63,7 +84,10 @@ export function setup() {
     const r = http.get(`${BASE}/r/${e.c}`, { timeout: '10s', headers: headers(REFERERS[i % REFERERS.length]) });
     if (!(r.status === 301 && r.headers.Location === e.u)) lost++;
   }
-  return { healthy: true, count: health.count, clicks, statsBad, lost, checked: all.length, created: CREATED.length };
+  return {
+    healthy: true, count: health.count, clicks, statsBad, lost, checked: all.length, created: CREATED.length,
+    loadClicks, loadHits, loadMaybe, loadStatsBad,
+  };
 }
 
 export default function () {}
@@ -125,8 +149,11 @@ function score(a) {
   let perf = 0.7 * ls + 0.3 * ts;
 
   // Auditoria depois do reinício.
+  // success: true = avaliação válida com nota (mesmo parcial); avisos vão em `warnings` e
+  // failure_reason fica null. success: false = reprovada (notas 0) e failure_reason diz por quê.
   const audits = [];
   let success = true;
+  let reason = null;
   const expected = m('setup_base', 'value') + m('created_201');
   let drift = 0;
   if (a.skipped || !a.healthy) {
@@ -140,21 +167,22 @@ function score(a) {
       if (a.statsBad > 0) audits.push(`GET /stats/:code inválido em ${a.statsBad}/${LOAD.setup.codes.length} codes do seed`);
       if (a.clicks < served * 0.995 || a.clicks > (served + m('seed_maybe')) * 1.005)
         audits.push(`soma de clicks dos codes do seed=${a.clicks}, redirects 301 servidos=${served} (tolerância 0,5%)`);
+      if (a.loadStatsBad > 0) audits.push(`GET /stats/:code inválido em ${a.loadStatsBad}/${a.created} codes amostrados da carga`);
+      // Mesma regra dos codes do seed; arredondada para fora porque a amostra é pequena.
+      if (a.loadClicks < Math.floor(a.loadHits * 0.995) || a.loadClicks > Math.ceil((a.loadHits + a.loadMaybe) * 1.005))
+        audits.push(`soma de clicks dos codes amostrados da carga=${a.loadClicks}, redirects 301 servidos=${a.loadHits} (tolerância 0,5%)`);
     }
   }
   const persistLost = a.healthy ? a.lost / Math.max(1, a.checked) : 1;
   if (!a.healthy || persistLost > 0.005) {
     // Dados que não sobrevivem a um reinício limpo: nota zero.
     success = false;
-    problems.unshift(
-      a.healthy
-        ? `persistência: ${a.lost}/${a.checked} codes (seed + amostras da carga) não redirecionam mais depois do reinício; notas zeradas`
-        : `persistência: ${audits[0]}; notas zeradas`,
-    );
+    reason = a.healthy
+      ? `persistência: ${a.lost}/${a.checked} codes (seed + amostras da carga) não redirecionam mais depois do reinício; notas zeradas`
+      : `persistência: ${audits[0]}; notas zeradas`;
     func = 0;
     perf = 0;
   } else if (audits.length) {
-    success = false;
     problems.unshift(`auditoria após reinício: ${audits.join('; ')}; notas divididas por 2`);
     func /= 2;
     perf /= 2;
@@ -164,7 +192,8 @@ function score(a) {
     success,
     functionality_score: Math.round(func),
     performance_score: Math.round(perf),
-    failure_reason: problems.length ? problems.join('; ').slice(0, 500) : null,
+    failure_reason: reason,
+    warnings: problems.slice(0, 10).map((p) => p.slice(0, 300)),
     metrics: {
       p50_ms: round2(m('lat_redirect', 'p(50)')),
       p95_ms: round2(m('lat_redirect', 'p(95)')),
@@ -187,6 +216,7 @@ function score(a) {
         audit_count: a.healthy ? a.count : undefined,
         audit_drift_pct: round2(drift * 100),
         clicks_sum: a.healthy ? a.clicks : undefined,
+        clicks_load_sum: a.healthy ? a.loadClicks : undefined,
         persist_checked: a.checked || 0,
         persist_lost: a.healthy ? a.lost : undefined,
         max_vus: m('vus_max', 'max'),
@@ -219,7 +249,8 @@ export function handleSummary(d) {
       `Pós-reinício:    contagem-codes ${x.audit_count} / esperado ${x.audit_expected} · ${x.persist_lost} de ${x.persist_checked} codes perdidos`,
     );
   }
-  lines.push(`Falhas:          ${r.failure_reason || 'nenhuma'}`);
+  if (r.failure_reason) lines.push(`REPROVADA:       ${r.failure_reason}`);
+  lines.push(`Avisos:          ${(r.warnings || []).join('; ') || 'nenhum'}`);
   if (!OFFICIAL) {
     lines.push(
       '',

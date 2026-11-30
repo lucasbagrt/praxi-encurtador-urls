@@ -168,7 +168,7 @@ function target(data) {
     }
     if (lo > 0) {
       const e = mine[Math.floor(rnd() * lo)];
-      return { code: e.c, url: e.u, seed: false };
+      return { code: e.c, url: e.u, seed: false, sampled: e.s };
     }
   }
   const i = Math.floor(rnd() * data.codes.length);
@@ -187,6 +187,11 @@ export default function (data) {
     if (t.seed) {
       if (res.status === 301) seedServed.add(1);
       else if (res.status === 0 || res.status >= 500) seedMaybe.add(1);
+    } else if (t.sampled) {
+      // Codes amostrados da carga: cada 301 (h) e cada resposta incerta (m) vai para o log,
+      // e a auditoria confere os clicks deles como faz com os do seed.
+      if (res.status === 301) console.log(JSON.stringify({ h: t.code }));
+      else if (res.status === 0 || res.status >= 500) console.log(JSON.stringify({ m: t.code }));
     }
     record('redirect', res, verdict(res.status === 301, res.headers.Location === t.url), startedAt);
   } else if (roll < 0.9) {
@@ -199,9 +204,10 @@ export default function (data) {
       created201.add(1);
       code = shortenCode(res);
       if (code) {
-        mine.push({ c: code, u: url, t: Date.now() });
+        const s = rnd() < LOG_SHARE;
+        mine.push({ c: code, u: url, t: Date.now(), s });
         if (mine.length > 300) mine.splice(0, 100);
-        if (rnd() < LOG_SHARE) console.log(JSON.stringify({ c: code, u: url }));
+        if (s) console.log(JSON.stringify({ c: code, u: url }));
       }
     }
     record('shorten', res, verdict(res.status === 201, code !== null), startedAt);
