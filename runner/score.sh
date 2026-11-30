@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # score.sh: avalia uma solução do Praxi · Encurtador de URLs e grava o praxi-result.json.
 #
-# Uso:  bash runner/score.sh <pasta-do-participante>
-#       (ou PRAXI_PARTICIPANT_DIR=<pasta> bash runner/score.sh)
+# Uso:  bash runner/score.sh [pasta-da-solução]
 #
-# A pasta é a que contém o docker-compose.yml da solução (ex.: ../meu-repo/participantes/eu).
+# Onde fica o docker-compose.yml (ou compose.yml/compose.yaml) da solução, em ordem:
+#   1. a pasta do 1º argumento ou de PRAXI_PARTICIPANT_DIR, se vier;
+#   2. a RAIZ do repositório do participante ($SOLVER_DIR na plataforma; localmente, a raiz
+#      desta suíte), que é o caminho recomendado;
+#   3. participantes/$PRAXI_NICKNAME/ dentro dele (formato antigo, de fork da suíte);
+#   4. senão: nota 0 com a mensagem de onde o arquivo era esperado.
 #
 # Etapas:
 #   1. docker compose config  -> verifica limites (<= 1,5 vCPU e 768 MB no total)
@@ -23,7 +27,6 @@
 #       oficial sem núcleos para isolar). Depois do `up` nada sai com 70, nem falha do k6:
 #       a solução pode provocá-la (ex.: enchendo o disco). NÃO grava resultado; a plataforma não
 #       desconta cota. A causa vai para stderr (failure_log do dono).
-#   2   uso incorreto (erro de configuração da plataforma)
 #   outro  bug do próprio scorer (set -e antes de a solução subir)
 #
 # Requisitos: bash, Docker com Compose >= 2.24. jq é opcional (sem ele, usa a imagem do jq).
@@ -79,7 +82,6 @@ write_result() {  # write_result <functionality> <performance> <failure_reason>
 reject() { log "✗ $1"; write_result 0 0 "$1"; exit 0; }
 infra() { log "✗ ERRO DE AMBIENTE: $1"; rm -f "$RESULT_OUT"; exit 70; }
 
-[[ -n "$PARTICIPANT_DIR" ]] || { echo "uso: bash runner/score.sh <pasta-do-participante>" >&2; exit 2; }
 docker info >/dev/null 2>&1 || infra "Docker não está acessível"
 # Imagens do avaliador: baixadas ANTES de qualquer coisa do participante rodar.
 if ! command -v jq >/dev/null 2>&1 && ! docker image inspect "$JQ_IMAGE" >/dev/null 2>&1 &&
@@ -90,11 +92,25 @@ if ! docker image inspect "$K6_IMAGE" >/dev/null 2>&1 && ! docker pull -q "$K6_I
   infra "não foi possível baixar a imagem do gerador de carga ($K6_IMAGE)"
 fi
 
-COMPOSE_FILE=""
-for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
-  [[ -f "$PARTICIPANT_DIR/$f" ]] && { COMPOSE_FILE="$PARTICIPANT_DIR/$f"; break; }
-done
-[[ -n "$COMPOSE_FILE" ]] || reject "docker-compose.yml não encontrado em ${PARTICIPANT_DIR#"$REPO_ROOT"/}"
+find_compose() {
+  local f
+  for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
+    [[ -f "$1/$f" ]] && { printf '%s' "$1/$f"; return 0; }
+  done
+  return 1
+}
+SOLVER_ROOT="${SOLVER_DIR:-$REPO_ROOT}"
+NICK_DIR="participantes/${PRAXI_NICKNAME:-<nickname>}"
+if [[ -n "$PARTICIPANT_DIR" ]]; then
+  COMPOSE_FILE="$(find_compose "$PARTICIPANT_DIR")" ||
+    reject "docker-compose.yml não encontrado em ${PARTICIPANT_DIR#"$REPO_ROOT"/} (pasta indicada no argumento ou em PRAXI_PARTICIPANT_DIR)"
+elif COMPOSE_FILE="$(find_compose "$SOLVER_ROOT")"; then
+  PARTICIPANT_DIR="$SOLVER_ROOT"
+elif [[ -n "${PRAXI_NICKNAME:-}" ]] && COMPOSE_FILE="$(find_compose "$SOLVER_ROOT/$NICK_DIR")"; then
+  PARTICIPANT_DIR="$SOLVER_ROOT/$NICK_DIR"
+else
+  reject "docker-compose.yml não encontrado: coloque-o na raiz do repositório (recomendado) ou em $NICK_DIR/ (aceitos também compose.yml e compose.yaml)"
+fi
 
 rm -rf "$WORK" && mkdir -p "$WORK"
 rm -f "$RESULT_OUT"   # nunca deixar um resultado velho para trás num caminho de erro
