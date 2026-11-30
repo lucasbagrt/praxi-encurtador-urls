@@ -39,9 +39,9 @@ WORK="$REPO_ROOT/stress-test/results/$PROJECT"
 LOAD_VARS=(PRAXI_SEED PRAXI_SEED_COUNT PRAXI_RAMP_S PRAXI_STEADY_S PRAXI_BURST_S PRAXI_COOLDOWN_S
            PRAXI_STEADY_RPS PRAXI_BURST_RPS PRAXI_HEALTH_TIMEOUT_S PRAXI_PRE_VUS PRAXI_MAX_VUS
            PRAXI_REQUEST_TIMEOUT)
-declare -A LOAD=()
+LOAD_ENV=""   # linhas NOME=valor, entregues ao k6 por --env-file (bash 3.2: sem arrays associativos)
 for v in "${LOAD_VARS[@]}"; do
-  if [[ -n "${!v:-}" ]]; then LOAD[$v]="${!v}"; fi
+  if [[ -n "${!v:-}" ]]; then LOAD_ENV+="$v=${!v}"$'\n'; fi
   unset "$v"
 done
 SOLVER_CPUSET="${PRAXI_SOLVER_CPUSET:-}"
@@ -79,10 +79,24 @@ done
 [[ -n "$COMPOSE_FILE" ]] || reject "docker-compose.yml não encontrado em ${PARTICIPANT_DIR#"$REPO_ROOT"/}"
 
 rm -rf "$WORK" && mkdir -p "$WORK"
-dc() { docker compose -p "$PROJECT" "$@"; }
+rm -f "$RESULT_OUT"   # nunca deixar um resultado velho para trás num caminho de erro
+
+# docker compose roda com ambiente LIMPO: o compose do participante não pode interpolar nada do
+# ambiente do runner/scorer (TEST_COMMAND, que pode trazer PRAXI_SEED, e afins). Só passa o que o
+# próprio CLI do Docker precisa (inclusive no Windows).
+DC_KEEP="PATH HOME USER LANG DOCKER_HOST DOCKER_CONFIG DOCKER_CONTEXT DOCKER_CERT_PATH DOCKER_TLS_VERIFY
+  XDG_RUNTIME_DIR USERPROFILE APPDATA LOCALAPPDATA PROGRAMDATA ProgramData SYSTEMROOT SystemRoot WINDIR
+  TEMP TMP COMSPEC PATHEXT HOMEDRIVE HOMEPATH MSYS_NO_PATHCONV"
+dc() {
+  local keep=() v
+  for v in $DC_KEEP; do
+    if [[ -n "${!v:-}" ]]; then keep+=("$v=${!v}"); fi
+  done
+  /usr/bin/env -i "${keep[@]}" docker compose -p "$PROJECT" "$@"
+}
 
 # ---------------------------------------------------------------- 1. config + limites
-if ! dc -f "$(hostpath "$COMPOSE_FILE")" config --format json >"$WORK/compose.json" 2>"$WORK/config.err"; then
+if ! dc -f "$(hostpath "$COMPOSE_FILE")" config --format json >"$WORK/compose.json" 2>"$WORK/config.err" || [[ ! -s "$WORK/compose.json" ]]; then
   reject "docker compose config falhou: $(tail -c 300 "$WORK/config.err")"
 fi
 
@@ -126,17 +140,25 @@ else
   log "⚠ AVISO: execução COMPARTILHADA. O daemon tem $NCPU CPU(s) (mínimo 4 para isolar) e nenhum"
   log "⚠ PRAXI_SOLVER_CPUSET/PRAXI_LOADGEN_CPUSET foi definido: o gerador de carga disputa CPU com a"
   log "⚠ solução e a nota de performance tende a sair MENOR do que numa máquina isolada."
+  if [[ "$MODE" == official ]]; then
+    log "✗ avaliação oficial exige execução isolada: configure TestRunner:SolverCpuset/LoadGenCpuset"
+    exit 1   # erro de infraestrutura, não nota do participante
+  fi
 fi
 
-# Override (fora do repositório do participante): fixa a solução nos núcleos dela e tira as
-# portas publicadas no host, porque o k6 fala direto com o LB pela rede do compose.
+# Override (fora do repositório do participante): fixa a solução nos núcleos dela, tira as
+# portas publicadas no host (o k6 fala direto com o LB pela rede do compose) e iguala
+# memswap_limit ao limite de memória (sem swap além do orçamento).
 OVERRIDE="$WORK/override.yml"
 {
   echo "services:"
-  jqx -r '.services | keys[]' <"$WORK/compose.json" | while read -r svc; do
+  jqx -r '.services | to_entries[]
+    | "\(.key) \(.value.deploy.resources.limits.memory // .value.mem_limit | tonumber)"' <"$WORK/compose.json" |
+  while read -r svc mem; do
     echo "  \"$svc\":"
     echo "    ports: !reset []"
-    [[ -n "$SOLVER_CPUSET" ]] && echo "    cpuset: \"$SOLVER_CPUSET\""
+    echo "    memswap_limit: $mem"
+    if [[ -n "$SOLVER_CPUSET" ]]; then echo "    cpuset: \"$SOLVER_CPUSET\""; fi
   done
 } >"$OVERRIDE"
 COMPOSE_ARGS=(-f "$(hostpath "$COMPOSE_FILE")" -f "$(hostpath "$OVERRIDE")")
@@ -156,19 +178,21 @@ dc "${COMPOSE_ARGS[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
 log "→ Subindo a solução (${COMPOSE_FILE#"$REPO_ROOT"/})..."
 if ! dc "${COMPOSE_ARGS[@]}" up -d --build >"$WORK/up.log" 2>&1; then
   cat "$WORK/up.log" >&2
-  reject "docker compose up falhou: $(tail -c 350 "$WORK/up.log" | tr '\n' ' ')"
+  # Só as linhas de erro, sem caracteres de controle: o log do build é texto do participante.
+  reject "docker compose up falhou: $(grep -iE 'error|failed|denied|not found' "$WORK/up.log" | tail -n 3 |
+    LC_ALL=C tr -cd '[:print:]\n' | tr '\n' ' ' | tail -c 300)"
 fi
 
 # ---------------------------------------------------------------- 4. carga
 docker image inspect "$K6_IMAGE" >/dev/null 2>&1 || docker pull -q "$K6_IMAGE" >&2
 k6_env=(-e "TARGET_BASE_URL=http://${LB_SVC}:${LB_TARGET}" -e "PRAXI_MODE=$MODE"
         -e "PRAXI_CPU_ISOLATED=$ISOLATED" -e "PRAXI_RESULT_PATH=/tmp/praxi-result.json")
-for v in "${!LOAD[@]}"; do export "$v=${LOAD[$v]}"; k6_env+=(-e "$v"); done  # valor só no env do docker run
-cpuset_args=(); [[ -n "$LOADGEN_CPUSET" ]] && cpuset_args=(--cpuset-cpus "$LOADGEN_CPUSET")
+printf '%s' "$LOAD_ENV" >"$WORK/k6.env"   # semente e perfil: nem argv nem ambiente do compose
 docker rm -f "$K6_NAME" >/dev/null 2>&1 || true
-docker create --name "$K6_NAME" --network "$LB_NET" "${cpuset_args[@]}" "${k6_env[@]}" \
-  -w /tmp "$K6_IMAGE" run -q shortener.js >/dev/null
-for v in "${!LOAD[@]}"; do unset "$v"; done
+# shellcheck disable=SC2086  # expansão vazia de propósito quando não há cpuset
+docker create --name "$K6_NAME" --network "$LB_NET" ${LOADGEN_CPUSET:+--cpuset-cpus "$LOADGEN_CPUSET"} \
+  --env-file "$(hostpath "$WORK/k6.env")" "${k6_env[@]}" -w /tmp "$K6_IMAGE" run -q shortener.js >/dev/null
+rm -f "$WORK/k6.env"
 for f in shortener.js url-pool.csv; do
   docker cp "$(hostpath "$REPO_ROOT/stress-test/$f")" "$K6_NAME:/tmp/$f" >/dev/null
 done
