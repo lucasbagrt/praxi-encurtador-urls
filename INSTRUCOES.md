@@ -151,7 +151,10 @@ Gerador: [k6](https://grafana.com/docs/k6/) (`grafana/k6:2.3.0`, imagem oficial 
 ### Fase 0: saúde e seed (não contam no score)
 
 1. `GET /admin/contagem-codes` a cada 1 s até responder 2xx (até 60 s). Se não responder: nota 0.
-2. 200 `POST /shorten` serializados. Os codes retornados (201 com `code` no corpo) alimentam as fases seguintes. Se **nenhum** POST der certo: nota 0 e a carga não roda.
+2. **Seed**: 200 `POST /shorten` serializados. Cada um tem de devolver 201 com um `code` válido e **diferente** de todos os anteriores (cada POST cria um code novo, mesmo para URL repetida); `short_url` e `Location` têm de apontar para `/r/<code>`. Se **nenhum** POST der certo: nota 0 e a carga não roda.
+3. **Verificação funcional**: `GET /r/<code>` de **todos** os codes do seed tem de dar 301 com `Location` = URL original daquele code. Se nenhum der certo: nota 0 e a carga não roda.
+
+Os POSTs do seed e os redirects da verificação contam como requisições OK/KO na nota funcional (e os redirects contam como cliques).
 
 ### Fases medidas
 
@@ -196,7 +199,7 @@ functionality_score = 100 * OKs / (OKs + KOs + não_enviadas)
 performance_score = 0.7 * latency_score + 0.3 * throughput_score
 ```
 
-**`latency_score`**: p99 de `GET /r/:code` (caminho hot), em todas as fases, contando **cada falha como lenta** (no valor do timeout, 60 s): KOs de redirect e a parcela de redirects (60%) das requisições não enviadas. Derrubar requisição rápido (503, conexão recusada) não melhora a latência: com mais de 1% de falhas nos redirects, o p99 é o timeout.
+**`latency_score`**: p99 de **todas** as tentativas de `GET /r/:code` (caminho hot), em todas as fases, com **cada falha contada como o pior caso** (o timeout, 60 s): KOs de redirect e a parcela de redirects (60%) das requisições não enviadas. Na prática: com mais de 1% de falhas nos redirects, p99 = timeout e `latency_score` = 0; com menos, o p99 é o quantil equivalente entre as respostas OK. Derrubar requisição rápido (503, conexão recusada) nunca melhora a latência.
 - p99 ≤ 50 ms → 100; p99 ≥ 500 ms → 0; entre, `100 * (500 - p99_ms) / 450`.
 
 **`throughput_score`**: requisições OK por segundo (todas as rotas) iniciadas na janela Steady:
@@ -280,6 +283,17 @@ Todos opcionais; os valores padrão são os públicos. A avaliação oficial pod
 | `SKIP_TEARDOWN` | `0` | `1` mantém a stack no ar depois (debug) |
 
 Os parâmetros de carga são lidos e **removidos do ambiente**, e o `docker compose` roda com ambiente limpo (só `PATH`, `HOME` e o que o CLI do Docker precisa): o seu compose não consegue interpolar nada do ambiente do scorer (`${PRAXI_SEED}`, `${TEST_COMMAND}`...). O k6 recebe a semente por `--env-file`.
+
+---
+
+## Testes do scorer
+
+`bash runner/tests/run.sh` (~2 min, Docker) roda o scorer com perfil curto contra duas soluções falsas em `runner/tests/` e falha se ele premiar trapaça:
+
+| Caso | O que a solução faz | Exigido | Medido |
+|---|---|---|---|
+| `sem-armazenamento` | só status certos: 201 com code aleatório, 301 para `/`, 200 `{}`, contagem = contador | funcionalidade ≤ 20 | 0/0 (nenhum code do seed redireciona) |
+| `descartador` | implementação correta em memória, mas 503 imediato em 20% das requisições | performance ≤ 30 e latência 0 | 39/8 (p99 = 60 s; só com OKs seria 2,5 ms → performance 87) |
 
 ---
 
