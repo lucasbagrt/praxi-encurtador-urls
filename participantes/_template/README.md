@@ -19,7 +19,7 @@ cd participantes/lucasbagrt
 
 - O contrato HTTP definido em INSTRUCOES.md (status codes, payload shapes, headers).
 - A porta `9999` publicada pelo LB (`ports: ["9999:<porta>"]`): o scorer acha o LB por ela.
-- As regras do compose em [INSTRUCOES.md § Regras do docker-compose](../../INSTRUCOES.md#regras-do-docker-compose-verificadas-antes-da-carga) (sem `container_name`, sem `privileged`, sem docker.sock, limites em todo serviço).
+- As regras do compose em [INSTRUCOES.md § Regras do docker-compose](../../INSTRUCOES.md#regras-do-docker-compose-verificadas-antes-da-carga) (sem `privileged`, sem docker.sock nem caminhos fora do repositório, limites em todo serviço).
 - O endpoint `/admin/contagem-codes` retornando contagem **strict consistent** (sem cache, sem stale).
 
 ## Self-test local

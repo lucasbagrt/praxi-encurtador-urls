@@ -127,18 +127,20 @@ Sugestão de partição (você pode trocar livremente desde que o total esteja d
 
 A plataforma recusa o compose antes de rodar qualquer coisa se ele usar algo fora desta lista. Vale para **todo** `docker-compose*.yml`/`compose*.yml` do seu repositório (inclusive cópias do template e o `docker-compose.local.yml` de um fork desta suíte).
 
-Chaves permitidas por serviço: `image`, `build` (contexto dentro do repositório), `command`, `entrypoint`, `environment`, `env_file`, `ports`, `expose`, `depends_on`, `healthcheck`, `restart`, `deploy.resources` (ou `cpus`/`mem_limit`), `networks` (declaradas no próprio arquivo), `volumes` (volumes nomeados ou bind **relativo dentro do repositório**), `ulimits`, `working_dir`, `user`, `tmpfs`, `labels`.
+Permitido: `image`, `build` (contexto dentro do repositório), `command`, `entrypoint`, `environment`, `env_file`, `ports`, `expose`, `depends_on` (inclusive com `condition`), `healthcheck`, `restart`, `deploy.resources` (ou `cpus`/`mem_limit`/`pids_limit`), `cpuset`, `container_name`, `extra_hosts`, `networks` declaradas no próprio arquivo, `volumes` nomeados ou bind **dentro do repositório**, `tmpfs`, `ulimits`, `working_dir`, `user`, `labels`.
 
 Recusado, com o motivo no resultado da submissão:
-- `privileged`, `network_mode: host`, `pid: host`, `container_name`, `extra_hosts`, `cap_add`, `devices` e qualquer chave fora da lista;
+- `privileged`, `cap_add`, `devices`, `security_opt`, `pid`, `ipc`, `network_mode: host` ou `container:...`, `volumes_from`, `logging`, `sysctls`;
 - montar `/var/run/docker.sock` ou qualquer caminho fora do repositório (`/`, `..`, caminho absoluto, symlink que escapa);
-- redes ou volumes `external`.
+- redes ou volumes `external`, e `secrets`/`configs` apontando para arquivos fora do repositório.
+
+O lint avalia o modelo de `docker compose --profile '*' config` (todos os profiles ativos), até 4 níveis de pasta.
 
 O scorer exige ainda:
 - **todo** serviço com limite de CPU e de memória (`deploy.resources.limits.cpus`/`memory`, ou `cpus`/`mem_limit`); a soma (multiplicada por `deploy.replicas`) tem de ficar em **≤ 1,5 vCPU e ≤ 768 MB**. Fora disso: nota 0 e o motivo no `failure_reason`;
 - **um** serviço publicando a porta **9999** (`ports: ["9999:<porta interna>"]`): é o load balancer que recebe a carga.
 
-Na avaliação o scorer aplica por cima do seu compose um override que (1) fixa todos os seus serviços nos mesmos núcleos de CPU (`cpuset`), separados dos núcleos do gerador de carga, e (2) remove as portas publicadas no host: o k6 entra na rede do seu compose e fala direto com `http://<serviço do LB>:<porta interna>`. Não dependa de IP, de `container_name` nem de porta do host.
+Na avaliação o scorer aplica por cima do seu compose um override que (1) fixa todos os seus serviços nos mesmos núcleos de CPU (`cpuset`), separados dos núcleos do gerador de carga, e (2) remove as portas publicadas no host: o k6 entra na rede do seu compose e fala direto com `http://<serviço do LB>:<porta interna>`. Não dependa de IP nem de porta do host. Evite `container_name`: ele é permitido, mas colide se duas stacks rodarem no mesmo Docker.
 
 ---
 
