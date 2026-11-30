@@ -1,0 +1,17 @@
+# Solução falsa para os testes do scorer (runner/tests/run.sh). Modo: descartador (ver ../stub.py).
+services:
+  lb:
+    image: python:3.13-alpine
+    command: ["python", "/app/stub.py"]
+    environment:
+      STUB_MODE: descartador
+      STUB_SHED: "0.2"
+    volumes:
+      - ../stub.py:/app/stub.py:ro
+    ports:
+      - "9999:9999"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 256M
