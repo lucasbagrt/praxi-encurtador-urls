@@ -7,6 +7,8 @@
 #                      (compose na raiz do "repositório", sem argumento)
 #   anel:              seed num dicionário, carga num LRU de 500    -> funcionalidade <= 20
 #   descartador:       correto, mas 503 rápido em 20%              -> performance <= 30 e latência 0
+#   sem-cliques-carga: correto, mas não conta cliques dos codes da carga -> success: true,
+#                      nota reduzida à metade pela auditoria, motivo em warnings
 #   sabotador:         o LB morre ao subir (tenta parecer erro de ambiente) -> exit 0, nota 0
 #                      (formato antigo: participantes/<nickname>/, sem argumento)
 # Em todos os casos o score.sh tem de sair com 0 e gravar resultado. success: false só quando a
@@ -50,6 +52,9 @@ SOLVER_DIR="$HERE/legado/participantes" PRAXI_NICKNAME=ninguem \
   run_case sem-compose '.success == false and .functionality_score == 0 and (.failure_reason | test("raiz do repositório") and test("participantes/ninguem/"))'
 SOLVER_DIR="$HERE/sem-armazenamento" run_case sem-armazenamento '.success == false and .functionality_score <= 20'
 run_case anel '.success == false and .functionality_score <= 20' "$HERE/anel"
+PRAXI_SAMPLE_SHARE=0.3 run_case sem-cliques-carga \
+  '.success == true and .failure_reason == null and (.warnings[0] | test("auditoria depois do reinício divergiu") and test("codes amostrados da carga")) and .functionality_score <= 50' \
+  "$HERE/sem-cliques-carga"
 run_case descartador '.success == true and .failure_reason == null and (.warnings | length > 0) and .performance_score <= 30 and .metrics.extra.latency_score == 0' "$HERE/descartador"
 SOLVER_DIR="$HERE/legado" PRAXI_NICKNAME=sabotador \
   run_case sabotador '.success == false and .functionality_score == 0 and .performance_score == 0 and (.failure_reason | length > 0)'

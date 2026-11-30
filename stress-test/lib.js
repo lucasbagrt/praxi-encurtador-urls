@@ -17,6 +17,7 @@ export const P = {
   preVus: num('PRAXI_PRE_VUS', 200),
   maxVus: num('PRAXI_MAX_VUS', 1000),
   timeout: env('PRAXI_REQUEST_TIMEOUT', '60s'),
+  sampleShare: num('PRAXI_SAMPLE_SHARE', 0.02), // fração dos codes da carga reconferidos na auditoria
 };
 export const OFFICIAL = env('PRAXI_MODE', 'local') === 'official';
 export const CPU_ISOLATED = env('PRAXI_CPU_ISOLATED', '0') === '1';

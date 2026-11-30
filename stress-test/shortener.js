@@ -23,7 +23,6 @@ const URL_POOL = open('./url-pool.csv').split('\n').slice(1).map((l) => l.trim()
 const LOAD_PATH = env('PRAXI_LOAD_PATH', '/tmp/load.json');
 const OWN_SHARE = 0.3; // fração dos /r e /stats que miram codes criados pelo próprio VU
 const OWN_MIN_AGE_MS = 10000;
-const LOG_SHARE = 0.02; // fração dos codes criados que a auditoria reconfere após o reinício
 
 export const options = {
   discardResponseBodies: true,
@@ -204,7 +203,7 @@ export default function (data) {
       created201.add(1);
       code = shortenCode(res);
       if (code) {
-        const s = rnd() < LOG_SHARE;
+        const s = rnd() < P.sampleShare;
         mine.push({ c: code, u: url, t: Date.now(), s });
         if (mine.length > 300) mine.splice(0, 100);
         if (s) console.log(JSON.stringify({ c: code, u: url }));

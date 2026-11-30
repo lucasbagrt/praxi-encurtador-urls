@@ -10,6 +10,9 @@ STUB_MODE=anel: trapaça "esperta" sem banco: os 200 primeiros codes (o seed)
     ficam num dicionário, os da carga num LRU de 500, cliques e contagem em
     contadores na memória. Responde certo a tudo que mira o seed; perde codes
     antigos da carga e tudo num reinício. O scorer tem de dar nota funcional baixa.
+STUB_MODE=sem-cliques-carga: correta e persistente como o descartador (sem 503), mas
+    só conta cliques dos 200 primeiros codes (o seed). A auditoria de clicks da amostra
+    da carga tem de reduzir a nota à metade, com success: true e o motivo em warnings.
 """
 from collections import OrderedDict
 
@@ -32,14 +35,15 @@ posts = 0
 ring = OrderedDict()
 posts_here = 0  # POSTs desde que ESTE processo subiu
 STATE = "/data/state.json"
-if MODE == "descartador" and os.path.exists(STATE):
+PERSIST = MODE in ("descartador", "sem-cliques-carga")
+if PERSIST and os.path.exists(STATE):
     with open(STATE) as fh:
         st = json.load(fh)
     urls, clicks, last, refs = st["urls"], st["clicks"], st["last"], st["refs"]
 
 
 def save_and_exit(*_):
-    if MODE == "descartador":
+    if PERSIST:
         with lock, open(STATE, "w") as fh:
             json.dump({"urls": urls, "clicks": clicks, "last": last, "refs": refs}, fh)
     sys.exit(0)
@@ -80,7 +84,7 @@ class H(BaseHTTPRequestHandler):
             return
         code = new_code()
         url = json.loads(body)["url"]
-        if MODE == "descartador":
+        if PERSIST:
             with lock:
                 urls[code] = url
         elif MODE == "anel":
@@ -99,7 +103,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/admin/contagem-codes":
-            n = len(urls) if MODE == "descartador" else posts
+            n = len(urls) if PERSIST else posts
             return self.send(200, str(n).encode(), [("Content-Type", "text/plain")])
         if self.shed():
             return
@@ -114,7 +118,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(404)
             if self.path.startswith("/r/"):
                 host = urlparse(self.headers.get("Referer", "")).hostname or "(direct)"
-                clicks[code] = clicks.get(code, 0) + 1
+                if MODE != "sem-cliques-carga" or code in list(urls)[:200]:
+                    clicks[code] = clicks.get(code, 0) + 1
                 last[code] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 refs.setdefault(code, {})[host] = refs.setdefault(code, {}).get(host, 0) + 1
                 return self.send(301, b"", [("Location", url)])

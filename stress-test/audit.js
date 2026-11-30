@@ -183,7 +183,7 @@ function score(a) {
     func = 0;
     perf = 0;
   } else if (audits.length) {
-    problems.unshift(`auditoria após reinício: ${audits.join('; ')}; notas divididas por 2`);
+    problems.unshift(`auditoria depois do reinício divergiu (nota reduzida à metade): ${audits.join('; ')}`);
     func /= 2;
     perf /= 2;
   }

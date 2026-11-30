@@ -50,7 +50,7 @@ WORK="$REPO_ROOT/stress-test/results/$PROJECT"
 # para o compose do participante não conseguir interpolar ${PRAXI_SEED} e afins.
 LOAD_VARS=(PRAXI_SEED PRAXI_SEED_COUNT PRAXI_RAMP_S PRAXI_STEADY_S PRAXI_BURST_S PRAXI_COOLDOWN_S
            PRAXI_STEADY_RPS PRAXI_BURST_RPS PRAXI_HEALTH_TIMEOUT_S PRAXI_PRE_VUS PRAXI_MAX_VUS
-           PRAXI_REQUEST_TIMEOUT)
+           PRAXI_REQUEST_TIMEOUT PRAXI_SAMPLE_SHARE)
 LOAD_ENV=""   # linhas NOME=valor, entregues ao k6 por --env-file (bash 3.2: sem arrays associativos)
 for v in "${LOAD_VARS[@]}"; do
   if [[ -n "${!v:-}" ]]; then LOAD_ENV+="$v=${!v}"$'\n'; fi

@@ -43,6 +43,7 @@ x-k6: &k6
     PRAXI_PRE_VUS: ${PRAXI_PRE_VUS:-}
     PRAXI_MAX_VUS: ${PRAXI_MAX_VUS:-}
     PRAXI_REQUEST_TIMEOUT: ${PRAXI_REQUEST_TIMEOUT:-}
+    PRAXI_SAMPLE_SHARE: ${PRAXI_SAMPLE_SHARE:-}
   volumes:
     - ./stress-test:/scripts:ro
     - results:/results
