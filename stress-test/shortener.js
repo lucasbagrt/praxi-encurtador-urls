@@ -17,7 +17,7 @@ import http from 'k6/http';
 import exec from 'k6/execution';
 import { sleep } from 'k6';
 import { Counter, Gauge, Trend } from 'k6/metrics';
-import { BASE, P, OPS, CLASSES, REFERERS, env, prng, classify, shortenCode, statsValid, waitHealthy } from './lib.js';
+import { BASE, P, OPS, CLASSES, REFERERS, env, headers, prng, classify, shortenCode, statsValid, waitHealthy } from './lib.js';
 
 const URL_POOL = open('./url-pool.csv').split('\n').slice(1).map((l) => l.trim()).filter(Boolean);
 const LOAD_PATH = env('PRAXI_LOAD_PATH', '/tmp/load.json');
@@ -99,7 +99,7 @@ export function setup() {
   for (let i = 0; i < P.seedCount; i++) {
     const url = randomUrl();
     const r = http.post(`${BASE}/shorten`, JSON.stringify({ url }), {
-      headers: { 'Content-Type': 'application/json' },
+      headers: headers('', true),
       responseType: 'text',
       timeout: '10s',
     });
@@ -125,7 +125,7 @@ export function setup() {
   // Verificação funcional: TODO code do seed tem de redirecionar (301) para a URL original.
   let good = 0;
   for (let i = 0; i < codes.length; i++) {
-    const r = http.get(`${BASE}/r/${codes[i]}`, { timeout: '10s' });
+    const r = http.get(`${BASE}/r/${codes[i]}`, { timeout: '10s', headers: headers(REFERERS[i % REFERERS.length]) });
     if (r.status === 301) seedServed.add(1);
     if (r.status === 301 && r.headers.Location === urls[i]) {
       ok.redirect.add(1);
@@ -177,13 +177,12 @@ function target(data) {
 
 export default function (data) {
   if (rnd === null) rnd = prng(`${P.seed}:vu:${exec.vu.idInTest}`);
-  const params = { timeout: P.timeout, headers: { Accept: 'application/json' } };
+  const params = { timeout: P.timeout, headers: headers() };
   const roll = rnd();
   const startedAt = Date.now();
   if (roll < 0.6) {
     const t = target(data);
-    const ref = pick(REFERERS);
-    if (ref) params.headers.Referer = ref;
+    params.headers = headers(pick(REFERERS));
     const res = http.get(`${BASE}/r/${t.code}`, params);
     if (t.seed) {
       if (res.status === 301) seedServed.add(1);
@@ -192,7 +191,7 @@ export default function (data) {
     record('redirect', res, verdict(res.status === 301, res.headers.Location === t.url), startedAt);
   } else if (roll < 0.9) {
     const url = randomUrl();
-    params.headers['Content-Type'] = 'application/json';
+    params.headers = headers('', true);
     params.responseType = 'text';
     const res = http.post(`${BASE}/shorten`, JSON.stringify({ url }), params);
     let code = null;

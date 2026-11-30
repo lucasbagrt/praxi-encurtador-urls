@@ -32,6 +32,15 @@ export const REFERERS = [
   'https://duckduckgo.com/?q=praxi',
   '', // direto (sem Referer)
 ];
+// Cabeçalhos de TODA requisição (seed, carga, verificação, auditoria): iguais em todas as
+// fases, para a solução não conseguir distinguir o tráfego do avaliador do da carga.
+// ref: Referer (vazio = acesso direto); json: corpo JSON no POST.
+export function headers(ref, json) {
+  const h = { Accept: 'application/json' };
+  if (ref) h.Referer = ref;
+  if (json) h['Content-Type'] = 'application/json';
+  return h;
+}
 const REFERER_HOSTS = ['twitter.com', 'news.ycombinator.com', 'www.reddit.com', 'github.com', 'duckduckgo.com', '(direct)'];
 
 // ---------------------------------------------------------------- PRNG com semente
@@ -97,7 +106,7 @@ export function waitHealthy(http, sleep, seconds) {
   const deadline = Date.now() + seconds * 1000;
   let status = 0;
   while (Date.now() < deadline) {
-    const r = http.get(`${BASE}/admin/contagem-codes`, { timeout: '2s', responseType: 'text' });
+    const r = http.get(`${BASE}/admin/contagem-codes`, { timeout: '2s', responseType: 'text', headers: headers() });
     status = r.status;
     if (status >= 200 && status < 300) return { count: parseInt(String(r.body).trim(), 10), status };
     sleep(1);

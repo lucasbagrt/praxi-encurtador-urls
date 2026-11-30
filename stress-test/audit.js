@@ -7,7 +7,7 @@
 
 import http from 'k6/http';
 import { sleep } from 'k6';
-import { BASE, P, OPS, CLASSES, OFFICIAL, CPU_ISOLATED, env, statsValid, waitHealthy } from './lib.js';
+import { BASE, P, OPS, CLASSES, REFERERS, OFFICIAL, CPU_ISOLATED, env, headers, statsValid, waitHealthy } from './lib.js';
 
 const RESULT_PATH = env('PRAXI_RESULT_PATH', '/tmp/praxi-result.json');
 const LOAD = JSON.parse(open(env('PRAXI_LOAD_PATH', '/tmp/load.json')));
@@ -50,7 +50,7 @@ export function setup() {
   let clicks = 0;
   let statsBad = 0;
   for (let i = 0; i < seed.codes.length; i++) {
-    const s = http.get(`${BASE}/stats/${seed.codes[i]}`, { timeout: '10s', responseType: 'text' });
+    const s = http.get(`${BASE}/stats/${seed.codes[i]}`, { timeout: '10s', responseType: 'text', headers: headers() });
     const b = s.status === 200 ? statsValid(s, seed.codes[i], seed.urls[i]) : null;
     if (b === null) statsBad++;
     else clicks += b.clicks;
@@ -58,8 +58,9 @@ export function setup() {
   // 2) Persistência: codes do seed e amostras da carga ainda redirecionam para a URL original.
   let lost = 0;
   const all = seed.codes.map((c, i) => ({ c, u: seed.urls[i] })).concat(CREATED);
-  for (const e of all) {
-    const r = http.get(`${BASE}/r/${e.c}`, { timeout: '10s' });
+  for (let i = 0; i < all.length; i++) {
+    const e = all[i];
+    const r = http.get(`${BASE}/r/${e.c}`, { timeout: '10s', headers: headers(REFERERS[i % REFERERS.length]) });
     if (!(r.status === 301 && r.headers.Location === e.u)) lost++;
   }
   return { healthy: true, count: health.count, clicks, statsBad, lost, checked: all.length, created: CREATED.length };
