@@ -9,17 +9,18 @@ Você implementa uma API encurtadora de URLs com analytics de cliques, rodando e
 ## Como começar
 
 1. **Leia o [INSTRUCOES.md](./INSTRUCOES.md)** — spec completa de endpoints, validações, restrições e fórmula de scoring.
-2. **Copie o template**:
+2. **Crie o seu repositório a partir do template**, com o `docker-compose.yml` na raiz:
    ```bash
-   cp -r participantes/_template participantes/<seu-nickname>
+   cp -r participantes/_template/. ../meu-repo/
    ```
-3. **Implemente** dentro de `participantes/<seu-nickname>/api/Program.cs` (ou substitua por outra stack — a única regra é respeitar o contrato HTTP e o budget do docker-compose).
-4. **Treino local** (grátis e ilimitado; a nota local não vale para o ranking):
+   (O formato antigo, um fork desta suíte com a solução em `participantes/<seu-nickname>/`, continua aceito.)
+3. **Implemente** em `api/Program.cs` (ou substitua por outra stack — a única regra é respeitar o contrato HTTP e o budget do docker-compose).
+4. **Treino local** (grátis e ilimitado; a nota local não vale para o ranking), a partir da raiz desta suíte:
    ```bash
-   bash runner/score.sh participantes/<seu-nickname>
+   bash runner/score.sh ../meu-repo
    ```
    Precisa de bash (Linux, macOS, WSL ou Git Bash no Windows) e Docker com Compose ≥ 2.24. No fim imprime a nota e as métricas e grava `praxi-result.json`. Sem bash no Windows, veja [INSTRUCOES.md § Treino local](./INSTRUCOES.md#treino-local-grátis-e-ilimitado).
-5. **Submeta** seu repo (fork deste, com sua pasta `participantes/<seu-nickname>/`) na plataforma Praxi.
+5. **Submeta** seu repositório na plataforma Praxi.
 
 ## Score em uma linha
 
@@ -27,7 +28,7 @@ Você implementa uma API encurtadora de URLs com analytics de cliques, rodando e
 final_json = {
   "functionality_score": 100 * (OKs / (OKs + KOs)),       // 0–100
   "performance_score":   0.7 * latency(p99 /r/) + 0.3 * throughput,  // 0–100
-  "success":             contagem-codes pós-teste bate ±0.5%
+  "success":             true = avaliação válida com nota; false = reprovada (notas 0)
 }
 ```
 

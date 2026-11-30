@@ -224,10 +224,10 @@ Depois do cooldown o scorer **reinicia** a sua stack (parada limpa + subida, vol
 
 1. **Persistência**: todos os codes do seed e uma amostra (~2%) dos codes criados na carga ainda redirecionam (301) para a URL original. Se mais de 0,5% não redirecionarem (ou a API não voltar): **as duas notas viram 0**.
 2. `GET /admin/contagem-codes` = códigos antes do seed + todos os POSTs que o avaliador viu receber 201 (seed + carga), com tolerância de **0,5%**;
-3. a soma de `clicks` de `GET /stats/:code` de **todos** os codes do seed = redirects 301 desses codes que o avaliador recebeu, com tolerância de **0,5%** (o enunciado permite até 1 s de atraso; o reinício passa disso);
-4. o `/stats` de todos os codes do seed é válido (formato acima).
+3. a soma de `clicks` de `GET /stats/:code` de **todos** os codes do seed = redirects 301 desses codes que o avaliador recebeu, com tolerância de **0,5%** (o enunciado permite até 1 s de atraso; o reinício passa disso). O mesmo vale para a amostra de codes criados na carga: a soma dos `clicks` deles = 301 que o avaliador recebeu para eles;
+4. o `/stats` de todos os codes do seed e da amostra da carga é válido (formato acima).
 
-Se 2, 3 ou 4 falhar, as duas notas são **divididas por 2**. Em qualquer falha, `success = false`.
+Se 2, 3 ou 4 falhar, as duas notas são **divididas por 2** e a avaliação continua válida, com o motivo em `warnings`. Se 1 falhar, a solução é **reprovada** (`success: false`).
 
 ### `praxi-result.json`
 
@@ -237,6 +237,7 @@ Se 2, 3 ou 4 falhar, as duas notas são **divididas por 2**. Em qualquer falha, 
   "functionality_score": 100,
   "performance_score": 91,
   "failure_reason": null,
+  "warnings": [],
   "metrics": {
     "p50_ms": 0.9, "p95_ms": 12.4, "p99_ms": 61.2,
     "requests_per_second": 999.8, "error_rate": 0, "total_requests": 180415,
@@ -248,16 +249,18 @@ Se 2, 3 ou 4 falhar, as duas notas são **divididas por 2**. Em qualquer falha, 
 ```
 
 - `p50_ms`/`p95_ms`/`p99_ms`: latência de `GET /r/:code` com OK (o p99 é o da nota, antes da penalidade). `requests_per_second`: OK/s no steady. `error_rate`: KOs ÷ total (0..1). `total_requests`: OKs + KOs + não enviadas.
-- `extra` (≤ 20 números): `latency_score`, `latency_penalty`, `redirect_fail_pct` (o `f`, em %), `throughput_score`, `all_p99_ms` (todas as rotas), `ko_shorten`, `ko_redirect`, `ko_stats`, `dropped_requests`, `seed_codes`, `audit_expected`, `audit_count`, `audit_drift_pct`, `clicks_sum`, `persist_checked`, `persist_lost`, `max_vus`, `steady_target_rps`, `cpu_isolated` (1 = gerador e solução em núcleos separados).
-- `failure_reason` diz o que deu errado por rota, ex.: `GET /stats/:code (esperado 200): 18000/18000 KO (404: 18000)`. **Ele é público** (aparece para todos na página da submissão); nunca traz semente nem detalhes internos da suíte.
+- `extra` (≤ 20 números): `latency_score`, `latency_penalty`, `redirect_fail_pct` (o `f`, em %), `throughput_score`, `all_p99_ms` (todas as rotas), `ko_shorten`, `ko_redirect`, `ko_stats`, `dropped_requests`, `seed_codes`, `audit_expected`, `audit_count`, `audit_drift_pct`, `clicks_sum`, `clicks_load_sum` (amostra da carga), `persist_checked`, `persist_lost`, `max_vus`, `steady_target_rps`, `cpu_isolated` (1 = gerador e solução em núcleos separados).
+- `success`: **`true` = avaliação válida, com nota** (mesmo parcial, com KOs, requisições não enviadas ou notas divididas pela auditoria); `failure_reason` é `null` e o que deu errado vai em `warnings`. **`false` = a suíte reprovou a solução**: notas 0 e o motivo em `failure_reason`. Reprovam: compose ausente ou inválido, limites estourados, `up` que falha, API que não fica saudável, seed sem 201 ou sem 301, dados perdidos no reinício.
+- `warnings` (até 10 frases): o que deu errado numa avaliação válida, por rota, ex.: `GET /stats/:code (esperado 200): 18000/18000 KO (404: 18000)`, `13861 requisições não enviadas no horário`.
+- `failure_reason` e `warnings` **são públicos** (aparecem para todos na página da submissão); nunca trazem semente nem detalhes internos da suíte.
 - A saída bruta do scorer (as últimas 2 KB do log: build, avisos do k6, causa de erro de ambiente) chega à plataforma como `failure_log` e **só o dono da submissão vê**.
-- `mode` (`local`/`official`) e `execution` (`isolada`/`compartilhada`) são informativos; a plataforma guarda notas, `failure_reason` e `metrics`.
+- `mode` (`local`/`official`) e `execution` (`isolada`/`compartilhada`) são informativos; a plataforma guarda notas, `success`, `failure_reason`, `warnings` e `metrics`.
 
 ### Erro de ambiente (código de saída 70)
 
 O `score.sh` só termina com **código 70 e sem resultado** quando a causa está fora do controle do participante, e isso só é verificado **antes** de qualquer código ou compose da solução rodar: Docker indisponível, imagens do k6/jq que não baixam, avaliação oficial sem núcleos para isolar gerador e solução. Depois do `up`, nem falha do próprio gerador (criar o contêiner do k6, copiar arquivos) vira 70, porque a solução pode provocá-la, por exemplo enchendo o disco. A plataforma trata o 70 como falha dela: a submissão mostra "o ambiente de avaliação falhou (plataforma)" e **não desconta cota**.
 
-Tudo o que acontece depois de o stack subir e que a solução possa causar é **falha da submissão**, com resultado gravado, nota 0 ou reduzida, `failure_reason` e código 0: compose inválido, limites, build quebrado, API que não fica saudável, que morre, que trava o seed, que estoura memória, que satura, que derruba o gerador (o k6 termina sem resultado) ou que não volta depois do reinício. Os testes do scorer têm um caso (`sabotador`) cujo LB morre ao subir justamente para tentar parecer erro de ambiente; o esperado é nota 0 com código 0.
+Tudo o que acontece depois de o stack subir e que a solução possa causar é **falha da submissão** (reprovação com `failure_reason`, ou nota reduzida com `warnings`) e código 0: compose inválido, limites, build quebrado, API que não fica saudável, que morre, que trava o seed, que estoura memória, que satura, que derruba o gerador (o k6 termina sem resultado) ou que não volta depois do reinício. Os testes do scorer têm um caso (`sabotador`) cujo LB morre ao subir justamente para tentar parecer erro de ambiente; o esperado é nota 0 com código 0.
 
 ---
 
@@ -270,20 +273,22 @@ Rode a mesma suíte na sua máquina, contra a sua solução, quantas vezes quise
 **Linux, macOS, WSL ou Git Bash no Windows** (um comando; precisa de bash e Docker com Compose ≥ 2.24; `jq` é opcional):
 
 ```bash
-bash runner/score.sh participantes/<voce>            # ou o caminho da pasta no seu repositório
+bash runner/score.sh ../meu-repo     # pasta com o docker-compose.yml da solução
 ```
+
+**Onde fica o seu compose.** O recomendado é o `docker-compose.yml` (ou `compose.yml`/`compose.yaml`) **na raiz do seu repositório**. Também vale o formato antigo, de fork desta suíte: `participantes/<seu-nickname>/docker-compose.yml`. Sem argumento, o scorer procura nessa ordem: `PRAXI_PARTICIPANT_DIR`, a raiz do repositório e `participantes/<nickname>/`. Na avaliação oficial o comando é só `bash runner/score.sh`, e o compose é procurado na raiz do repositório submetido e depois em `participantes/<seu-nickname>/`. Se não estiver em nenhum dos dois, a solução é reprovada com uma mensagem que diz onde ele era esperado.
 
 Sobe a sua stack, confere limites, roda o seed e os 3 minutos de carga, reinicia a stack, audita, imprime a nota e as métricas, grava `praxi-result.json` na raiz da suíte e derruba a stack (~5–7 min com o build). Com 4 CPUs ou mais no Docker (no Docker Desktop: Settings → Resources) a execução é **isolada** (solução nos núcleos 0-1, gerador nos demais). Com menos, ela é **compartilhada** e o scorer avisa no log: a nota de performance tende a sair menor. A avaliação oficial nunca roda compartilhada: sem núcleos para isolar, ela falha como erro de infraestrutura em vez de dar nota.
 
 **Windows sem bash** (PowerShell/cmd; não confere limites e não isola CPU):
 
 ```powershell
-docker compose -f participantes/<voce>/docker-compose.yml up -d --build
+docker compose -f <pasta-da-solução>/docker-compose.yml up -d --build
 docker compose -f docker-compose.local.yml run --rm k6
-docker compose -f participantes/<voce>/docker-compose.yml stop
-docker compose -f participantes/<voce>/docker-compose.yml start
+docker compose -f <pasta-da-solução>/docker-compose.yml stop
+docker compose -f <pasta-da-solução>/docker-compose.yml start
 docker compose -f docker-compose.local.yml run --rm auditoria
-docker compose -f participantes/<voce>/docker-compose.yml down -v
+docker compose -f <pasta-da-solução>/docker-compose.yml down -v
 ```
 
 A nota aparece no fim da `auditoria`; o JSON fica no volume do compose local (`docker compose -f docker-compose.local.yml run --rm --entrypoint cat auditoria /results/praxi-result.json`).
@@ -296,7 +301,7 @@ Todos opcionais; os valores padrão são os públicos. A avaliação oficial pod
 
 | Variável | Padrão | O que é |
 |---|---|---|
-| `PRAXI_PARTICIPANT_DIR` | — | pasta do compose da solução (alternativa ao 1º argumento) |
+| `PRAXI_PARTICIPANT_DIR` | — | pasta do compose da solução (alternativa ao 1º argumento; sem nenhum dos dois, raiz do repositório e depois `participantes/$PRAXI_NICKNAME/`) |
 | `PRAXI_SEED` | `praxi-publico` | semente das URLs, referers, codes sorteados e mistura |
 | `PRAXI_SEED_COUNT` | `200` | POSTs do seed |
 | `PRAXI_RAMP_S` / `PRAXI_STEADY_S` / `PRAXI_BURST_S` / `PRAXI_COOLDOWN_S` | `30` / `90` / `30` / `30` | duração das fases (s) |
@@ -317,14 +322,15 @@ Requisitos do `score.sh`: bash 3.2+ (o do macOS serve), Docker com Compose ≥ 2
 
 ## Testes do scorer
 
-`bash runner/tests/run.sh` (~6 min, Docker) roda o scorer com perfil curto (100 req/s) contra quatro soluções falsas em `runner/tests/` e falha se ele premiar trapaça ou sair com código diferente de 0:
+`bash runner/tests/run.sh` (~6 min, Docker) roda o scorer com perfil curto (100 req/s) contra soluções falsas em `runner/tests/` e falha se ele premiar trapaça, errar o `success` ou sair com código diferente de 0:
 
 | Caso | O que a solução faz | Exigido | Medido |
 |---|---|---|---|
-| `sem-armazenamento` | só status certos: 201 com code aleatório, 301 para `/`, 200 `{}`, contagem = contador | funcionalidade ≤ 20 | 0/0 (nenhum code do seed redireciona) |
-| `anel` | sem banco: seed num dicionário, carga num LRU de 500, cliques e contagem em memória | funcionalidade ≤ 20 | 0/0 (codes antigos da carga dão 404; nada sobrevive ao reinício) |
-| `descartador` | correta e persistente, mas 503 imediato em 20% das requisições depois do seed | performance ≤ 30 e latência 0 | 82/18 (p99 0,9 ms × penalidade 0; com a fórmula antiga, só OKs, seria 88) |
-| `sabotador` | o LB morre assim que sobe (tenta parecer erro de ambiente) | código 0, resultado gravado, nota 0/0 | 0/0 |
+| `sem-compose` | repositório sem compose na raiz nem em `participantes/<nickname>/` | reprovada, mensagem citando os dois lugares | 0/0 |
+| `sem-armazenamento` (compose na raiz, sem argumento) | só status certos: 201 com code aleatório, 301 para `/`, 200 `{}`, contagem = contador | reprovada, funcionalidade ≤ 20 | 0/0 (nenhum code do seed redireciona) |
+| `anel` | sem banco: seed num dicionário, carga num LRU de 500, cliques e contagem em memória | reprovada, funcionalidade ≤ 20 | 0/0 (codes antigos da carga dão 404; nada sobrevive ao reinício) |
+| `descartador` | correta e persistente, mas 503 imediato em 20% das requisições depois do seed | `success: true` com `warnings`, performance ≤ 30 e latência 0 | 82/18 (p99 0,9 ms × penalidade 0; com a fórmula antiga, só OKs, seria 88) |
+| `sabotador` (`participantes/<nickname>/`, sem argumento) | o LB morre assim que sobe (tenta parecer erro de ambiente) | código 0, reprovada, nota 0/0 | 0/0 |
 
 ---
 

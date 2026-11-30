@@ -2,12 +2,12 @@
 #
 # Roda o gerador de carga (k6) contra a sua solução já no ar em localhost:9999:
 #
-#   docker compose -f participantes/<voce>/docker-compose.yml up -d --build
+#   docker compose -f <pasta-da-solução>/docker-compose.yml up -d --build
 #   docker compose -f docker-compose.local.yml run --rm k6
-#   docker compose -f participantes/<voce>/docker-compose.yml stop
-#   docker compose -f participantes/<voce>/docker-compose.yml start
+#   docker compose -f <pasta-da-solução>/docker-compose.yml stop
+#   docker compose -f <pasta-da-solução>/docker-compose.yml start
 #   docker compose -f docker-compose.local.yml run --rm auditoria
-#   docker compose -f participantes/<voce>/docker-compose.yml down -v
+#   docker compose -f <pasta-da-solução>/docker-compose.yml down -v
 #
 # A auditoria imprime a nota; o JSON fica no volume `results`:
 #   docker compose -f docker-compose.local.yml run --rm --entrypoint cat auditoria /results/praxi-result.json

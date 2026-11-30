@@ -1,11 +1,12 @@
 # Template — `participantes/_template/`
 
-Sua submissão começa aqui. Copie esta pasta inteira para `participantes/<seu-nickname>/` e edite o que precisar.
+Sua submissão começa aqui. Copie o conteúdo desta pasta para a **raiz do seu repositório** (recomendado) e edite o que precisar:
 
 ```bash
-cp -r participantes/_template participantes/lucasbagrt
-cd participantes/lucasbagrt
+cp -r participantes/_template/. ../meu-repo/
 ```
+
+Também é aceito o formato antigo: um fork desta suíte com a solução em `participantes/<seu-nickname>/`.
 
 ## O que você toca
 
@@ -24,9 +25,9 @@ cd participantes/lucasbagrt
 
 ## Self-test local
 
-A partir da raiz do repo (não desta pasta):
+A partir da raiz desta suíte:
 ```bash
-bash runner/score.sh participantes/<seu-nickname>
+bash runner/score.sh ../meu-repo        # ou participantes/<seu-nickname> no formato antigo
 ```
 
 O scorer sobe sua stack, confere os limites, roda o seed e a carga (k6) e imprime a nota no fim. Se houver KOs, o `failure_reason` diz por rota quais status vieram (ex.: `GET /stats/:code (esperado 200): ... (404: 18000)`).
