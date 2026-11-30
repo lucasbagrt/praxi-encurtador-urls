@@ -33,6 +33,7 @@ const CREATED = (() => {
 })();
 
 export const options = {
+  userAgent: 'praxi-shortener-stress/2.0', // igual à carga: a auditoria não é distinguível pelo UA
   maxRedirects: 0,
   setupTimeout: `${P.healthS + 300}s`,
   scenarios: { noop: { executor: 'shared-iterations', iterations: 1, vus: 1 } },
