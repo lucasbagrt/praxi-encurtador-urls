@@ -4,7 +4,7 @@
 
 ## TL;DR
 
-Você implementa uma API encurtadora de URLs com analytics de cliques, rodando em docker-compose com **no máximo 1.5 vCPU + 768 MB** distribuídos entre todos os serviços. Um cenário de load test (Gatling) bate na sua API por 3 minutos misturando POSTs, GETs de redirect e GETs de stats. Seu score combina **funcionalidade** (quantos requests passaram com status correto) e **performance** (p99 de latência no caminho hot + throughput sustentado).
+Você implementa uma API encurtadora de URLs com analytics de cliques, rodando em docker-compose com **no máximo 1.5 vCPU + 768 MB** distribuídos entre todos os serviços. Um cenário de load test (k6, modelo aberto) bate na sua API por 3 minutos misturando POSTs, GETs de redirect e GETs de stats. Seu score combina **funcionalidade** (quantos requests passaram com status correto) e **performance** (p99 de latência no caminho hot + throughput sustentado).
 
 ## Como começar
 
@@ -14,11 +14,11 @@ Você implementa uma API encurtadora de URLs com analytics de cliques, rodando e
    cp -r participantes/_template participantes/<seu-nickname>
    ```
 3. **Implemente** dentro de `participantes/<seu-nickname>/api/Program.cs` (ou substitua por outra stack — a única regra é respeitar o contrato HTTP e o budget do docker-compose).
-4. **Self-test local**:
+4. **Treino local** (grátis e ilimitado; a nota local não vale para o ranking):
    ```bash
-   docker compose -f docker-compose.local.yml up --build
+   bash runner/score.sh participantes/<seu-nickname>
    ```
-   No fim, o runner imprime o JSON com seu score local. Itera, otimiza, repete.
+   Precisa de bash (Linux, macOS, WSL ou Git Bash no Windows) e Docker com Compose ≥ 2.24. No fim imprime a nota e as métricas e grava `praxi-result.json`. Sem bash no Windows, veja [INSTRUCOES.md § Treino local](./INSTRUCOES.md#treino-local-grátis-e-ilimitado).
 5. **Submeta** seu repo (fork deste, com sua pasta `participantes/<seu-nickname>/`) na plataforma Praxi.
 
 ## Score em uma linha
@@ -36,7 +36,7 @@ Detalhes em [INSTRUCOES.md § Score model](./INSTRUCOES.md#score-model).
 ## Topologia exigida
 
 ```
-        Gatling
+          k6
           │
           ▼
        Nginx LB  ──┬──> API instance 1 ──┐

@@ -1,45 +1,23 @@
-# Stress test (Gatling)
+# Stress test (k6)
 
 Cenário escrito do zero para o desafio Praxi · Encurtador de URLs. Não derivado de qualquer simulação externa; ver [`../NOTICE.md`](../NOTICE.md).
 
-## Como o runner invoca
+## Arquivos
 
-O orquestrador `runner/score.sh` chama o Gatling via container Docker:
+- `shortener.js`: o cenário inteiro. `setup()` espera a API e faz o seed; a função padrão dispara uma requisição por iteração (60% redirect, 30% shorten, 10% stats) com o executor `ramping-arrival-rate` (modelo aberto); `teardown()` faz a auditoria; `handleSummary()` calcula as notas e grava o `praxi-result.json`.
+- `url-pool.csv`: pool de URLs para os POSTs (variedade de hosts exercita `top_referers`).
+
+## Como o scorer invoca
+
+`runner/score.sh` cria um contêiner `grafana/k6` (fixado por digest) na rede do compose da solução, copia estes dois arquivos para dentro com `docker cp` (não depende de bind mount, então funciona igual no Windows, no macOS, no Linux e no executor da plataforma), roda `k6 run -q shortener.js` e copia o resultado de volta:
 
 ```bash
-docker run --rm \
-  -v "$(pwd)/stress-test:/opt/gatling/user-files:ro" \
-  -v "$(pwd)/stress-test/results:/opt/gatling/results" \
-  --network host \
-  denvazh/gatling:3.9.5 \
-  -s shortener.ShortenerSimulation \
-  -nr -rf /opt/gatling/results
+docker create --name praxi-encurtador-k6 --network <rede-do-compose> --cpuset-cpus 2-3 \
+  -e TARGET_BASE_URL=http://<servico-do-lb>:<porta> -w /tmp grafana/k6:2.3.0@sha256:... run -q shortener.js
+docker cp stress-test/shortener.js praxi-encurtador-k6:/tmp/
+docker cp stress-test/url-pool.csv praxi-encurtador-k6:/tmp/
+docker start -a praxi-encurtador-k6
+docker cp praxi-encurtador-k6:/tmp/praxi-result.json .
 ```
 
-- `-nr` = "no reports" (não gera HTML; o parser lê o `simulation.log` direto)
-- `-rf` = pasta de results, persistida no host
-
-## Estrutura
-
-- `simulations/shortener/ShortenerSimulation.scala` — o cenário (3 fases medidas + seed)
-- `simulations/shortener/data/url-pool.csv` — pool de URLs reais para POSTs (variedade de hosts → exercita `top_referers`)
-- `results/` — gerado a cada run, gitignored
-
-## Inputs adicionais (em runtime)
-
-`runner/seed.sh` gera, **antes** de rodar o Gatling:
-
-- `simulations/shortener/data/seed.csv` — pares `(code, url)` resultantes dos 200 POSTs serializados feitos contra a API do solver. As fases medidas leem desse arquivo para hits em `/r/:code` e `/stats/:code`.
-
-Se `seed.csv` está vazio (porque o solver retorna 501 no `/shorten`), as fases de redirect e stats vão gerar 100% de 404, mas o cenário ainda roda — funciona como sanity check do template.
-
-## Output que o parser consome
-
-O Gatling escreve `results/<runId>/simulation.log` em formato TSV. `runner/parse_gatling.py` lê esse arquivo e calcula:
-
-- `OKs` / `KOs` totais → `functionality_score`
-- p99 do request `r-redirect` → `latency_score`
-- RPS médio durante a janela steady (segundo 30 a 120) → `throughput_score`
-- `success` baseado em divergência de `contagem-codes` pós-teste
-
-Detalhe do parsing em `runner/parse_gatling.py`.
+Variáveis lidas pelo script: ver [INSTRUCOES.md § Parâmetros do scorer](../INSTRUCOES.md#parâmetros-do-scorer). Ele também roda sozinho contra uma API já no ar (`docker compose -f docker-compose.local.yml run --rm k6`).

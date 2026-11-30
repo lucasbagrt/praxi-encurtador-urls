@@ -6,7 +6,7 @@
 - Deploy obrigatório via **docker-compose** com limites de CPU e memória.
 - Topologia exigida: **load balancer + ≥2 instâncias da API + 1 banco persistente** (Postgres, MySQL ou MongoDB).
 - Budget total: **1.5 vCPU + 768 MB** somando todos os serviços.
-- Avaliação via **Gatling** rodando um cenário de 3 minutos contra a porta `9999` do seu LB.
+- Avaliação via **k6** rodando um cenário de 3 minutos contra o serviço que publica a porta `9999` (o seu LB).
 - Score combina **funcionalidade** (corretude sob carga) e **performance** (latência + throughput).
 
 ## Endpoints
@@ -80,7 +80,7 @@ Validações:
 
 - **200 OK** + `Content-Type: text/plain` + body com o número inteiro de códigos.
 - **Não é load-testado.** Não se preocupe com sua performance.
-- Verificado **pós-teste**: tem que bater (±0.5%) com o número de POSTs `/shorten` que receberam 201 durante o cenário.
+- Verificado **pós-teste**: tem que bater (±0.5%) com o número de POSTs `/shorten` que receberam 201 (seed + carga).
 - **Não pode ser eventually consistent.** Se você usa cache no resto da API, esse endpoint precisa ler do source of truth (banco persistente).
 
 ---
@@ -94,12 +94,12 @@ Postgres, MySQL ou MongoDB — sua escolha. Click counter pode usar cache (Redis
 ### Topologia
 
 ```
-Gatling ──> Nginx (ou outro LB) ──┬──> API 1 ──┐
+k6 ─────> Nginx (ou outro LB) ──┬──> API 1 ──┐
                                   └──> API 2 ──┴──> DB
 ```
 
 Mínimo:
-- 1 LB exposto na **porta 9999** do host (`http://localhost:9999`)
+- 1 LB publicando a **porta 9999** (`ports: ["9999:<porta>"]`)
 - ≥ 2 instâncias da API (round-robin ou least-conn)
 - 1 banco persistente
 
@@ -107,7 +107,7 @@ Cache opcional (Redis recomendado, mas qualquer coisa cabe se respeitar o budget
 
 ### Budget de recursos no docker-compose
 
-**Total ≤ 1.5 vCPU + 768 MB** somando TODOS os serviços. Use `deploy.resources.limits` no docker-compose.
+**Total ≤ 1.5 vCPU + 768 MB** somando TODOS os serviços. Use `deploy.resources.limits` no docker-compose. O scorer soma os limites declarados e dá nota 0 se faltar limite em algum serviço ou se o total passar do envelope.
 
 Sugestão de partição (você pode trocar livremente desde que o total esteja dentro do envelope):
 
@@ -123,30 +123,56 @@ Sugestão de partição (você pode trocar livremente desde que o total esteja d
 
 ---
 
-## Cenário do load test (Gatling)
+## Regras do docker-compose (verificadas antes da carga)
 
-Duração total: **3 minutos**. Roda contra `http://localhost:9999`.
+A plataforma recusa o compose antes de rodar qualquer coisa se ele usar algo fora desta lista. Vale para **todo** `docker-compose*.yml`/`compose*.yml` do seu repositório (inclusive cópias do template e o `docker-compose.local.yml` de um fork desta suíte).
 
-### Fase 0 — Seed (não conta no score)
+Chaves permitidas por serviço: `image`, `build` (contexto dentro do repositório), `command`, `entrypoint`, `environment`, `env_file`, `ports`, `expose`, `depends_on`, `healthcheck`, `restart`, `deploy.resources` (ou `cpus`/`mem_limit`), `networks` (declaradas no próprio arquivo), `volumes` (volumes nomeados ou bind **relativo dentro do repositório**), `ulimits`, `working_dir`, `user`, `tmpfs`, `labels`.
 
-200 POSTs serial em `/shorten` antes do cenário começar. Os codes retornados ficam num arquivo `seed.csv` que as próximas fases consomem para hits em `/r/:code` e `/stats/:code`.
+Recusado, com o motivo no resultado da submissão:
+- `privileged`, `network_mode: host`, `pid: host`, `container_name`, `extra_hosts`, `cap_add`, `devices` e qualquer chave fora da lista;
+- montar `/var/run/docker.sock` ou qualquer caminho fora do repositório (`/`, `..`, caminho absoluto, symlink que escapa);
+- redes ou volumes `external`.
+
+O scorer exige ainda:
+- **todo** serviço com limite de CPU e de memória (`deploy.resources.limits.cpus`/`memory`, ou `cpus`/`mem_limit`); a soma (multiplicada por `deploy.replicas`) tem de ficar em **≤ 1,5 vCPU e ≤ 768 MB**. Fora disso: nota 0 e o motivo no `failure_reason`;
+- **um** serviço publicando a porta **9999** (`ports: ["9999:<porta interna>"]`): é o load balancer que recebe a carga.
+
+Na avaliação o scorer aplica por cima do seu compose um override que (1) fixa todos os seus serviços nos mesmos núcleos de CPU (`cpuset`), separados dos núcleos do gerador de carga, e (2) remove as portas publicadas no host: o k6 entra na rede do seu compose e fala direto com `http://<serviço do LB>:<porta interna>`. Não dependa de IP, de `container_name` nem de porta do host.
+
+---
+
+## Cenário do load test (k6)
+
+Gerador: [k6](https://grafana.com/docs/k6/) (`grafana/k6:2.3.0`, imagem oficial fixada por digest). Roda em contêiner, na rede do seu compose, apontando para o serviço que publica a porta 9999.
+
+### Fase 0: saúde e seed (não contam no score)
+
+1. `GET /admin/contagem-codes` a cada 1 s até responder 2xx (até 60 s). Se não responder: nota 0.
+2. 200 `POST /shorten` serializados. Os codes retornados (201 com `code` no corpo) alimentam as fases seguintes. Se **nenhum** POST der certo: nota 0 e a carga não roda.
 
 ### Fases medidas
 
-| Fase | Duração | RPS alvo | Mistura |
-|---|---|---|---|
-| Ramp-up | 30s | 0 → 1.000 | Mix abaixo |
-| Steady | 90s | 1.000 sustentado | Mix abaixo |
-| Burst | 30s | 2.000 (pico) | Mix abaixo |
-| Cooldown | 30s | 1.000 → 0 | Mix abaixo |
+Modelo **aberto**: as requisições saem no horário planejado (taxa de chegada), qualquer que seja a latência da sua API. Uma API lenta não "freia" o gerador (sem *coordinated omission*): a fila aparece na latência medida. Se houver mais de `PRAXI_MAX_VUS` (1.000) requisições em voo, as que não saírem no horário contam como **KO** ("não enviadas").
 
-### Mistura
+| Fase | Duração | RPS alvo |
+|---|---|---|
+| Ramp-up | 30 s | 1 → 1.000 |
+| Steady | 90 s | 1.000 sustentado |
+| Burst | 30 s | 2.000 (degrau) |
+| Cooldown | 30 s | 1.000 → 1 |
 
-- **60% GET `/r/:code`** — codes do `seed.csv`
-- **30% POST `/shorten`** — URLs aleatórias (~80% únicas, ~20% duplicadas)
-- **10% GET `/stats/:code`** — codes do `seed.csv`
+Timeout por requisição: 60 s. Requisições em voo no fim têm até 60 s para terminar.
 
-Cada request tem assertion de status code esperado. Mismatch = **KO** no relatório Gatling.
+### Mistura e status esperados
+
+| Peso | Requisição | Esperado |
+|---|---|---|
+| 60% | `GET /r/:code` (code do seed, `Referer` variado ou ausente) | `301` |
+| 30% | `POST /shorten` (~80% URLs únicas, ~20% repetidas) | `201` |
+| 10% | `GET /stats/:code` (code do seed) | `200` |
+
+Qualquer outro status, timeout ou conexão recusada = **KO**.
 
 ---
 
@@ -155,10 +181,8 @@ Cada request tem assertion de status code esperado. Mismatch = **KO** no relató
 ### Functionality score (0–100)
 
 ```
-functionality_score = 100 * OKs / (OKs + KOs)
+functionality_score = 100 * OKs / (OKs + KOs + não_enviadas)
 ```
-
-Onde `OKs` e `KOs` são o que o Gatling reporta no fim das 4 fases medidas. Status codes errados, timeouts, conexões recusadas — tudo é KO.
 
 ### Performance score (0–100)
 
@@ -166,19 +190,103 @@ Onde `OKs` e `KOs` são o que o Gatling reporta no fim das 4 fases medidas. Stat
 performance_score = 0.7 * latency_score + 0.3 * throughput_score
 ```
 
-**`latency_score`** baseado em **p99 de `/r/:code`** (caminho hot):
-- p99 ≤ 50 ms → 100
-- p99 ≥ 500 ms → 0
-- Entre, linear: `100 * (500 - p99_ms) / 450`, clampado a [0, 100].
+**`latency_score`**: p99 dos `GET /r/:code` com OK (caminho hot), em todas as fases:
+- p99 ≤ 50 ms → 100; p99 ≥ 500 ms → 0; entre, `100 * (500 - p99_ms) / 450`.
 
-**`throughput_score`** baseado em RPS médio sustentado durante a fase Steady:
-- RPS médio ≥ 1.000 → 100
-- RPS médio ≤ 500 → 0
-- Entre, linear: `100 * (rps_avg - 500) / 500`, clampado a [0, 100].
+**`throughput_score`**: requisições OK por segundo (todas as rotas) iniciadas na janela Steady:
+- ≥ RPS alvo do steady (1.000) → 100; ≤ metade (500) → 0; entre, linear.
 
 ### Hard fail (auditoria de data-loss)
 
-Se `GET /admin/contagem-codes` pós-cooldown divergir mais de **0.5%** do número de POSTs com 201 contabilizados pelo Gatling, ambos os scores são **divididos por 2** e `success = false`. Cache desalinhado com o banco persistente é a causa mais comum.
+Depois do cooldown, `GET /admin/contagem-codes` tem de bater com `códigos antes do seed + seeds com 201 + POSTs com 201 na carga`, com tolerância de **0,5%**. Se divergir (ou a auditoria falhar), as duas notas são **divididas por 2** e `success = false`.
+
+### `praxi-result.json`
+
+```json
+{
+  "success": true,
+  "functionality_score": 100,
+  "performance_score": 91,
+  "failure_reason": null,
+  "metrics": {
+    "p50_ms": 0.9, "p95_ms": 12.4, "p99_ms": 61.2,
+    "requests_per_second": 999.8, "error_rate": 0, "total_requests": 180015,
+    "extra": { "latency_score": 97.5, "throughput_score": 99.96, "dropped_requests": 0, "cpu_isolated": 1 }
+  },
+  "mode": "local",
+  "execution": "isolada"
+}
+```
+
+- `p50_ms`/`p95_ms`/`p99_ms`: latência de `GET /r/:code` com OK (a base da nota). `requests_per_second`: OK/s no steady. `error_rate`: KOs ÷ total (0..1). `total_requests`: OKs + KOs + não enviadas.
+- `extra` (≤ 20 números): `latency_score`, `throughput_score`, `all_p99_ms`, `all_max_ms` (todas as rotas), `ko_shorten`, `ko_redirect`, `ko_stats`, `dropped_requests`, `seed_codes`, `audit_expected`, `audit_count`, `audit_drift_pct`, `max_vus`, `steady_target_rps`, `burst_target_rps`, `cpu_isolated` (1 = gerador e solução em núcleos separados).
+- `failure_reason` diz o que deu errado por rota, ex.: `GET /stats/:code (esperado 200): 18000/18000 KO (404: 18000)`.
+- `mode` (`local`/`official`) e `execution` (`isolada`/`compartilhada`) são informativos; a plataforma guarda notas, `failure_reason` e `metrics`.
+
+---
+
+## Treino local (grátis e ilimitado)
+
+Rode a mesma suíte na sua máquina, contra a sua solução, quantas vezes quiser. A nota local **não vale para o ranking**: a oficial roda numa máquina dedicada e padronizada (4 vCPU, gerador de carga em núcleos separados da solução) e pode usar semente e perfil de carga diferentes dos públicos. Sua máquina, os outros programas abertos nela e o Docker Desktop mudam o resultado.
+
+**Linux, macOS, WSL ou Git Bash no Windows** (um comando; precisa de bash e Docker com Compose ≥ 2.24; `jq` é opcional):
+
+```bash
+bash runner/score.sh participantes/<voce>            # ou o caminho da pasta no seu repositório
+```
+
+Sobe a sua stack, confere limites, roda o seed e os 3 minutos de carga, imprime a nota e as métricas, grava `praxi-result.json` na raiz da suíte e derruba a stack. Com 4 CPUs ou mais no Docker (no Docker Desktop: Settings → Resources) a execução é **isolada** (solução nos núcleos 0-1, gerador nos demais). Com menos, ela é **compartilhada** e o scorer avisa no log: a nota de performance tende a sair menor.
+
+**Windows sem bash** (PowerShell/cmd; não confere limites e não isola CPU):
+
+```powershell
+docker compose -f participantes/<voce>/docker-compose.yml up -d --build
+docker compose -f docker-compose.local.yml run --rm k6
+docker compose -f participantes/<voce>/docker-compose.yml down -v
+```
+
+Para iterar mais rápido, encurte o perfil (ex.: `PRAXI_STEADY_S=30 PRAXI_BURST_S=10 bash runner/score.sh ...`); a nota só é comparável com o perfil padrão.
+
+### Parâmetros do scorer
+
+Todos opcionais; os valores padrão são os públicos. A avaliação oficial pode usar outros (em especial `PRAXI_SEED`), para que decorar dados do treino não ajude.
+
+| Variável | Padrão | O que é |
+|---|---|---|
+| `PRAXI_PARTICIPANT_DIR` | — | pasta do compose da solução (alternativa ao 1º argumento) |
+| `PRAXI_SEED` | `praxi-publico` | semente das URLs, referers, codes sorteados e mistura |
+| `PRAXI_SEED_COUNT` | `200` | POSTs do seed |
+| `PRAXI_RAMP_S` / `PRAXI_STEADY_S` / `PRAXI_BURST_S` / `PRAXI_COOLDOWN_S` | `30` / `90` / `30` / `30` | duração das fases (s) |
+| `PRAXI_STEADY_RPS` / `PRAXI_BURST_RPS` | `1000` / `2000` | taxa alvo; o throughput é medido contra `PRAXI_STEADY_RPS` |
+| `PRAXI_MAX_VUS` / `PRAXI_PRE_VUS` | `1000` / `200` | requisições simultâneas máximas / pré-alocadas no k6 |
+| `PRAXI_REQUEST_TIMEOUT` | `60s` | timeout por requisição |
+| `PRAXI_HEALTH_TIMEOUT_S` | `60` | espera pela saúde da API |
+| `PRAXI_SOLVER_CPUSET` / `PRAXI_LOADGEN_CPUSET` | automático | núcleos da solução / do gerador (ex.: `0-1` / `2-3`). Sem eles: `0-1` e `2-(N-1)` se o daemon tiver ≥ 4 CPUs; senão, compartilhado |
+| `PRAXI_PROJECT` | `praxi-encurtador` | nome do projeto compose (troque para rodar em paralelo com outra stack) |
+| `RESULT_FILE` | `./praxi-result.json` | onde gravar o resultado (a plataforma define) |
+| `SKIP_TEARDOWN` | `0` | `1` mantém a stack no ar depois (debug) |
+
+Os parâmetros de carga são lidos e **removidos do ambiente** antes de qualquer `docker compose`: o seu compose não consegue interpolá-los.
+
+---
+
+## Mudanças em relação à versão com Gatling
+
+A primeira versão desta suíte usava a imagem `denvazh/gatling:3.9.5`, que não existe no Docker Hub (a última é 3.2.1, onde a simulação não compila): o scorer não rodava em lugar nenhum. A simulação foi portada para k6 com o mesmo perfil (fases, taxas, mistura e fórmulas). O que mudou, e por quê:
+
+| Antes (Gatling) | Agora (k6) | Por quê |
+|---|---|---|
+| `/r/:code` aceitava 301 **ou 404**; `/stats/:code` aceitava 200 **ou 404** | 301 e 200 | os codes vêm do seed e existem; com 404 aceito, uma API sem esses endpoints pontuava |
+| `POST /shorten` aceitava 201 **ou 422** | 201 | todas as URLs do pool são válidas; 422 permitia "pular" escritas |
+| seed vazio rodava a carga contra `/r/__missing__` | seed sem nenhum code: nota 0, sem carga | o resultado era sem sentido e custava 3 min de máquina |
+| auditoria: `contagem-codes` vs POSTs 201 da carga | vs base + seed + POSTs 201 da carga | os 200 codes do seed consumiam ~0,4% dos 0,5% de tolerância |
+| conexões: pool de 200 compartilhadas | uma conexão keep-alive por VU; teto de 1.000 em voo, excedente = KO | modelo aberto honesto; o k6 não compartilha pool entre VUs |
+| URLs sorteadas de 109 fixas | ~80% únicas (sufixo derivado da semente) | bate com a especificação e dificulta decorar dados |
+| alvo `localhost:9999` pela porta do host | rede do compose, direto no LB | sem proxy de porta do host na medição e sem conflito de porta 9999 |
+| gerador e solução sem separação de CPU | `cpuset` separado quando há ≥ 4 CPUs | o gerador não disputa CPU com a solução |
+| limites de CPU/memória só documentados | verificados no compose; fora do envelope = nota 0 | a regra existia mas não era aplicada |
+
+**Dificuldade.** Com Gatling a nota nunca chegou a ser medida, e o perfil e as fórmulas não mudaram. O que muda na prática é a medição honesta do burst: em modelo aberto, uma solução que não aguenta 2.000 req/s acumula fila e o p99 de `/r/:code` sobe para a casa de 1 s, em vez de o gerador "esperar" por ela. Medido numa máquina de desenvolvimento (Docker Desktop, 16 CPUs, solução isolada nos núcleos 0-1): a solução de exemplo tira 100/99 só com ramp + steady de 1.000 req/s (p99 56 ms), mas 80–88 de funcionalidade e 20–30 de performance no perfil completo (p99 1,2–2,7 s no burst, 22–36 mil requisições não enviadas).
 
 ---
 
