@@ -308,6 +308,7 @@ Todos opcionais; os valores padrão são os públicos. A avaliação oficial pod
 | `PRAXI_STEADY_RPS` / `PRAXI_BURST_RPS` | `1000` / `2000` | taxa alvo; o throughput é medido contra `PRAXI_STEADY_RPS` |
 | `PRAXI_MAX_VUS` / `PRAXI_PRE_VUS` | `1000` / `200` | requisições simultâneas máximas / pré-alocadas no k6 |
 | `PRAXI_REQUEST_TIMEOUT` | `60s` | timeout por requisição |
+| `PRAXI_SAMPLE_SHARE` | `0.02` | fração dos codes criados na carga que a auditoria reconfere (redirect e clicks) |
 | `PRAXI_HEALTH_TIMEOUT_S` | `60` | espera pela saúde da API |
 | `PRAXI_SOLVER_CPUSET` / `PRAXI_LOADGEN_CPUSET` | automático | núcleos da solução / do gerador (ex.: `0-1` / `2-3`). Sem eles: `0-1` e `2-(N-1)` se o daemon tiver ≥ 4 CPUs; senão, compartilhado |
 | `PRAXI_PROJECT` | `praxi-encurtador` | nome do projeto compose (troque para rodar em paralelo com outra stack) |
@@ -329,6 +330,7 @@ Requisitos do `score.sh`: bash 3.2+ (o do macOS serve), Docker com Compose ≥ 2
 | `sem-compose` | repositório sem compose na raiz nem em `participantes/<nickname>/` | reprovada, mensagem citando os dois lugares | 0/0 |
 | `sem-armazenamento` (compose na raiz, sem argumento) | só status certos: 201 com code aleatório, 301 para `/`, 200 `{}`, contagem = contador | reprovada, funcionalidade ≤ 20 | 0/0 (nenhum code do seed redireciona) |
 | `anel` | sem banco: seed num dicionário, carga num LRU de 500, cliques e contagem em memória | reprovada, funcionalidade ≤ 20 | 0/0 (codes antigos da carga dão 404; nada sobrevive ao reinício) |
+| `sem-cliques-carga` | correta e persistente, mas só conta cliques dos codes do seed | `success: true`, nota reduzida à metade, motivo em `warnings` | 50/50 (clicks da amostra da carga = 0 de 90 redirects 301) |
 | `descartador` | correta e persistente, mas 503 imediato em 20% das requisições depois do seed | `success: true` com `warnings`, performance ≤ 30 e latência 0 | 82/18 (p99 0,9 ms × penalidade 0; com a fórmula antiga, só OKs, seria 88) |
 | `sabotador` (`participantes/<nickname>/`, sem argumento) | o LB morre assim que sobe (tenta parecer erro de ambiente) | código 0, reprovada, nota 0/0 | 0/0 |
 

@@ -34,6 +34,29 @@ final_json = {
 
 Detalhes em [INSTRUCOES.md § Score model](./INSTRUCOES.md#score-model).
 
+## O que cada situação devolve
+
+Todo caminho do `runner/score.sh`. `success: true` = avaliação válida com nota (mesmo reduzida); `success: false` = a suíte não pôde avaliar a solução (notas 0, sem pontos). Os textos são públicos e nunca trazem semente nem detalhes internos.
+
+| Situação | Código de saída | `success` | Nota | Texto |
+|---|---|---|---|---|
+| Docker inacessível, imagem do k6/jq indisponível, avaliação oficial sem núcleos para isolar (checagens antes de qualquer coisa do participante rodar) | 70 | — (sem resultado) | — (cota devolvida) | só no log do dono |
+| `docker-compose.yml` não encontrado (raiz do repositório nem `participantes/<nickname>/`, ou a pasta indicada) | 0 | `false` | 0/0 | `failure_reason` |
+| `docker compose config` falha | 0 | `false` | 0/0 | `failure_reason` |
+| Limite de CPU/memória ausente, ilegível ou acima de 1,5 vCPU / 768 MB | 0 | `false` | 0/0 | `failure_reason` |
+| Nenhum serviço publica a porta 9999 | 0 | `false` | 0/0 | `failure_reason` |
+| `docker compose up` falha (build quebrado, imagem inexistente...) | 0 | `false` | 0/0 | `failure_reason` |
+| API não responde 2xx em `GET /admin/contagem-codes` em 60 s | 0 | `false` | 0/0 | `failure_reason` |
+| Seed: nenhum `POST /shorten` devolve 201 com code válido | 0 | `false` | 0/0 | `failure_reason` |
+| Seed: nenhum code criado redireciona (301) para a URL original | 0 | `false` | 0/0 | `failure_reason` |
+| Gerador de carga não pôde ser criado ou terminou sem resultado depois de a solução subir (ex.: disco cheio, respostas gigantes) | 0 | `false` | 0/0 | `failure_reason` |
+| Persistência: mais de 0,5% dos codes conferidos não redirecionam depois do reinício limpo, ou a API não volta | 0 | `false` | 0/0 | `failure_reason` (+ KOs da carga em `warnings`) |
+| Auditoria depois do reinício diverge: contagem de codes, soma de `clicks` (seed ou amostra da carga) ou `/stats` inválido | 0 | `true` | calculada e **dividida por 2** | `warnings`: o que foi comparado, quanto divergiu e que a nota foi reduzida à metade |
+| Carga com KOs por rota ou requisições não enviadas no horário | 0 | `true` | calculada | `warnings` (uma frase por rota) |
+| Tudo certo | 0 | `true` | calculada | `warnings: []` |
+
+Com `success: true`, `failure_reason` é sempre `null`.
+
 ## Topologia exigida
 
 ```
