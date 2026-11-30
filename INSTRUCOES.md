@@ -91,7 +91,11 @@ Validações:
 
 Postgres, MySQL ou MongoDB — sua escolha. Click counter pode usar cache (Redis, in-memory), mas o **estado final pós-teste tem que estar no DB persistente**.
 
-**Os dados têm de sobreviver a um reinício limpo.** Depois da carga, o scorer para a sua stack com `docker compose stop` (SIGTERM, até 30 s para encerrar) e sobe de novo com `docker compose start`, **sem apagar volumes**, e só então audita: codes, redirects e cliques têm de continuar lá. Não se exige durabilidade contra queda abrupta (kill -9, falta de energia): tabela `UNLOGGED`, `synchronous_commit=off` ou buffer de cliques descarregado no SIGTERM são válidos. Guarde os dados num **volume nomeado**.
+**Regra objetiva de persistência: os dados precisam sobreviver a um reinício limpo do stack; durabilidade contra queda abrupta não é pontuada nesta versão.** É só isso que o scorer mede: ele não inspeciona onde nem como você guarda os dados. Depois da carga, o scorer para a sua stack com `docker compose stop` (SIGTERM, até 30 s para encerrar) e sobe de novo com `docker compose start`, **sem apagar volumes**, e só então audita: codes, redirects e cliques têm de continuar lá. Não se exige durabilidade contra queda abrupta (kill -9, falta de energia): tabela `UNLOGGED`, `synchronous_commit=off` ou buffer de cliques descarregado no SIGTERM são válidos. Guarde os dados num **volume nomeado**.
+
+**Revisão das mais bem colocadas.** Antes do fechamento de cada temporada, as soluções no topo do ranking passam por revisão humana do código para verificar cópia e violação das regras deste enunciado (por exemplo, topologia exigida, banco persistente de fato como fonte da verdade, ou tratamento diferente para o tráfego do avaliador). Uma violação confirmada tira a solução do ranking da temporada, mesmo que a nota automática seja alta.
+
+O tráfego da auditoria e do seed usa exatamente os mesmos cabeçalhos da carga (User-Agent, `Accept`, `Referer`, `Content-Type`), então não há como reconhecer o avaliador pelos cabeçalhos.
 
 ### Topologia
 
