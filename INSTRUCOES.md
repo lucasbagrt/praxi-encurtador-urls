@@ -140,7 +140,7 @@ O scorer exige ainda:
 - **todo** serviço com limite de CPU e de memória (`deploy.resources.limits.cpus`/`memory`, ou `cpus`/`mem_limit`); a soma (multiplicada por `deploy.replicas`) tem de ficar em **≤ 1,5 vCPU e ≤ 768 MB**. Fora disso: nota 0 e o motivo no `failure_reason`;
 - **um** serviço publicando a porta **9999** (`ports: ["9999:<porta interna>"]`): é o load balancer que recebe a carga.
 
-Na avaliação o scorer aplica por cima do seu compose um override que (1) fixa todos os seus serviços nos mesmos núcleos de CPU (`cpuset`), separados dos núcleos do gerador de carga, e (2) remove as portas publicadas no host: o k6 entra na rede do seu compose e fala direto com `http://<serviço do LB>:<porta interna>`. Não dependa de IP nem de porta do host. Evite `container_name`: ele é permitido, mas colide se duas stacks rodarem no mesmo Docker.
+Na avaliação o scorer aplica por cima do seu compose um override que (1) fixa todos os seus serviços nos mesmos núcleos de CPU (`cpuset`), separados dos núcleos do gerador de carga, (2) iguala `memswap_limit` ao limite de memória de cada serviço (sem swap além do orçamento) e (3) remove as portas publicadas no host: o k6 entra na rede do seu compose e fala direto com `http://<serviço do LB>:<porta interna>`. Não dependa de IP nem de porta do host. Evite `container_name`: ele é permitido, mas colide se duas stacks rodarem no mesmo Docker.
 
 ---
 
@@ -174,7 +174,11 @@ Timeout por requisição: 60 s. Requisições em voo no fim têm até 60 s para 
 | 30% | `POST /shorten` (~80% URLs únicas, ~20% repetidas) | `201` |
 | 10% | `GET /stats/:code` (code do seed) | `200` |
 
-Qualquer outro status, timeout ou conexão recusada = **KO**.
+Qualquer outro status, timeout ou conexão recusada = **KO**. O conteúdo também é conferido (status certo com conteúdo errado = KO, "conteúdo errado" no `failure_reason`):
+
+- `GET /r/:code`: o `Location` tem de ser exatamente a URL enviada no seed para aquele code (em toda requisição).
+- `POST /shorten`: em ~1% das requisições, o corpo tem de ser `{"code": <6–12 chars [A-Za-z0-9_-]>, "short_url": "/r/<code>"}`, o `Location` tem de terminar em `/r/<code>` e um `GET /r/<code>` logo em seguida tem de redirecionar (301) para a URL enviada.
+- `GET /stats/:code`: em ~1% das requisições, o corpo tem de ter `code`, `url` (a original), `clicks` (inteiro ≥ 0), `last_click_at` e `top_referers` (≤ 5, `{host, count}`, decrescente, hosts dos referers enviados ou `(direct)`).
 
 ---
 
@@ -192,7 +196,7 @@ functionality_score = 100 * OKs / (OKs + KOs + não_enviadas)
 performance_score = 0.7 * latency_score + 0.3 * throughput_score
 ```
 
-**`latency_score`**: p99 dos `GET /r/:code` com OK (caminho hot), em todas as fases:
+**`latency_score`**: p99 de `GET /r/:code` (caminho hot), em todas as fases, contando **cada falha como lenta** (no valor do timeout, 60 s): KOs de redirect e a parcela de redirects (60%) das requisições não enviadas. Derrubar requisição rápido (503, conexão recusada) não melhora a latência: com mais de 1% de falhas nos redirects, o p99 é o timeout.
 - p99 ≤ 50 ms → 100; p99 ≥ 500 ms → 0; entre, `100 * (500 - p99_ms) / 450`.
 
 **`throughput_score`**: requisições OK por segundo (todas as rotas) iniciadas na janela Steady:
@@ -200,7 +204,13 @@ performance_score = 0.7 * latency_score + 0.3 * throughput_score
 
 ### Hard fail (auditoria de data-loss)
 
-Depois do cooldown, `GET /admin/contagem-codes` tem de bater com `códigos antes do seed + seeds com 201 + POSTs com 201 na carga`, com tolerância de **0,5%**. Se divergir (ou a auditoria falhar), as duas notas são **divididas por 2** e `success = false`.
+Depois do cooldown, com tolerância de **0,5%**:
+
+1. `GET /admin/contagem-codes` = códigos antes do seed + seeds com 201 + POSTs com 201 na carga;
+2. 2 s depois (o `/stats` pode ter até 1 s de atraso), a soma de `clicks` de `GET /stats/:code` de **todos** os codes do seed = redirects 301 que a API serviu;
+3. o `/stats` final de todos os codes do seed tem de ser válido (formato acima).
+
+Se qualquer item falhar, as duas notas são **divididas por 2** e `success = false`.
 
 ### `praxi-result.json`
 
@@ -221,7 +231,8 @@ Depois do cooldown, `GET /admin/contagem-codes` tem de bater com `códigos antes
 ```
 
 - `p50_ms`/`p95_ms`/`p99_ms`: latência de `GET /r/:code` com OK (a base da nota). `requests_per_second`: OK/s no steady. `error_rate`: KOs ÷ total (0..1). `total_requests`: OKs + KOs + não enviadas.
-- `extra` (≤ 20 números): `latency_score`, `throughput_score`, `all_p99_ms`, `all_max_ms` (todas as rotas), `ko_shorten`, `ko_redirect`, `ko_stats`, `dropped_requests`, `seed_codes`, `audit_expected`, `audit_count`, `audit_drift_pct`, `max_vus`, `steady_target_rps`, `burst_target_rps`, `cpu_isolated` (1 = gerador e solução em núcleos separados).
+- `p99_ms` é o p99 corrigido (falhas contam como timeout), o mesmo da nota.
+- `extra` (≤ 20 números): `latency_score`, `throughput_score`, `all_p99_ms` (todas as rotas, só respostas recebidas), `ko_shorten`, `ko_redirect`, `ko_stats`, `dropped_requests`, `seed_codes`, `audit_expected`, `audit_count`, `audit_drift_pct`, `clicks_sum`, `max_vus`, `steady_target_rps`, `burst_target_rps`, `cpu_isolated` (1 = gerador e solução em núcleos separados).
 - `failure_reason` diz o que deu errado por rota, ex.: `GET /stats/:code (esperado 200): 18000/18000 KO (404: 18000)`.
 - `mode` (`local`/`official`) e `execution` (`isolada`/`compartilhada`) são informativos; a plataforma guarda notas, `failure_reason` e `metrics`.
 
@@ -237,7 +248,7 @@ Rode a mesma suíte na sua máquina, contra a sua solução, quantas vezes quise
 bash runner/score.sh participantes/<voce>            # ou o caminho da pasta no seu repositório
 ```
 
-Sobe a sua stack, confere limites, roda o seed e os 3 minutos de carga, imprime a nota e as métricas, grava `praxi-result.json` na raiz da suíte e derruba a stack. Com 4 CPUs ou mais no Docker (no Docker Desktop: Settings → Resources) a execução é **isolada** (solução nos núcleos 0-1, gerador nos demais). Com menos, ela é **compartilhada** e o scorer avisa no log: a nota de performance tende a sair menor.
+Sobe a sua stack, confere limites, roda o seed e os 3 minutos de carga, imprime a nota e as métricas, grava `praxi-result.json` na raiz da suíte e derruba a stack. Com 4 CPUs ou mais no Docker (no Docker Desktop: Settings → Resources) a execução é **isolada** (solução nos núcleos 0-1, gerador nos demais). Com menos, ela é **compartilhada** e o scorer avisa no log: a nota de performance tende a sair menor. A avaliação oficial nunca roda compartilhada: sem núcleos para isolar, ela falha como erro de infraestrutura em vez de dar nota.
 
 **Windows sem bash** (PowerShell/cmd; não confere limites e não isola CPU):
 
@@ -268,7 +279,7 @@ Todos opcionais; os valores padrão são os públicos. A avaliação oficial pod
 | `RESULT_FILE` | `./praxi-result.json` | onde gravar o resultado (a plataforma define) |
 | `SKIP_TEARDOWN` | `0` | `1` mantém a stack no ar depois (debug) |
 
-Os parâmetros de carga são lidos e **removidos do ambiente** antes de qualquer `docker compose`: o seu compose não consegue interpolá-los.
+Os parâmetros de carga são lidos e **removidos do ambiente**, e o `docker compose` roda com ambiente limpo (só `PATH`, `HOME` e o que o CLI do Docker precisa): o seu compose não consegue interpolar nada do ambiente do scorer (`${PRAXI_SEED}`, `${TEST_COMMAND}`...). O k6 recebe a semente por `--env-file`.
 
 ---
 
@@ -279,6 +290,8 @@ A primeira versão desta suíte usava a imagem `denvazh/gatling:3.9.5`, que não
 | Antes (Gatling) | Agora (k6) | Por quê |
 |---|---|---|
 | `/r/:code` aceitava 301 **ou 404**; `/stats/:code` aceitava 200 **ou 404** | 301 e 200 | os codes vêm do seed e existem; com 404 aceito, uma API sem esses endpoints pontuava |
+| só o status era conferido | `Location` sempre; corpo do POST e do `/stats` por amostragem; soma de `clicks` e `/stats` final na auditoria | um stub em memória (201 com code aleatório, 301 para `/`, 200 `{}`) tirava ~100/100; agora tira 19/0 |
+| p99 só das respostas OK | falhas contam como timeout no p99 | derrubar carga com 503 rápido "melhorava" a latência |
 | `POST /shorten` aceitava 201 **ou 422** | 201 | todas as URLs do pool são válidas; 422 permitia "pular" escritas |
 | seed vazio rodava a carga contra `/r/__missing__` | seed sem nenhum code: nota 0, sem carga | o resultado era sem sentido e custava 3 min de máquina |
 | auditoria: `contagem-codes` vs POSTs 201 da carga | vs base + seed + POSTs 201 da carga | os 200 codes do seed consumiam ~0,4% dos 0,5% de tolerância |
