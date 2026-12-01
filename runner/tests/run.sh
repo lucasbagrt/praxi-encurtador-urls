@@ -53,12 +53,13 @@ run_case() {
 
 # expect_70 <nome>: o score.sh (ambiente do chamador) tem de sair com 70, sem resultado e
 # sem subir a solução (erro de plataforma, checado antes de qualquer coisa do participante).
-expect_70() {
-  local name=$1 rc
+expect_70() {  # expect_70 <nome> [trecho esperado no log]
+  local name=$1 want=${2:-} rc
   rm -f "$OUT/$name.json"
   RESULT_FILE="$OUT/$name.json" bash "$ROOT/runner/score.sh" "$HERE/descartador" >"$OUT/$name.log" 2>&1
   rc=$?
-  if [[ $rc -eq 70 && ! -e "$OUT/$name.json" ]] && ! grep -q 'Subindo a solução' "$OUT/$name.log"; then
+  if [[ $rc -eq 70 && ! -e "$OUT/$name.json" ]] && ! grep -q 'Subindo a solução' "$OUT/$name.log" &&
+     { [[ -z "$want" ]] || grep -qF "$want" "$OUT/$name.log"; }; then
     echo "ok    $name  código 70, sem resultado, solução não subiu"
   else
     echo "FALHA $name  rc=$rc (esperado 70 sem resultado; ver $OUT/$name.log)"; fails=$((fails + 1))
@@ -73,6 +74,17 @@ PRAXI_MEMORY_LIMIT=" 128Mi " run_case teto-memoria \
 PRAXI_CPU_LIMIT=abc expect_70 teto-cpu-invalido
 PRAXI_MEMORY_LIMIT=1.5Gi expect_70 teto-memoria-invalido
 PRAXI_MEMORY_LIMIT="1 GB" expect_70 teto-memoria-texto
+# Estouro de aritmética (casos do revisor): número gigante -> 70, nunca teto ignorado.
+PRAXI_MEMORY_LIMIT=99999999999999999999Gi expect_70 teto-memoria-digitos 'máx. 12 dígitos'
+PRAXI_MEMORY_LIMIT=9999999999Gi expect_70 teto-memoria-estouro 'muito grande'
+PRAXI_MEMORY_LIMIT=1025Gi expect_70 teto-memoria-acima-1tib 'muito grande'
+PRAXI_CPU_LIMIT=99999999999999999999m expect_70 teto-cpu-digitos 'máx. 6 dígitos'
+PRAXI_CPU_LIMIT=1234567 expect_70 teto-cpu-7-digitos 'máx. 6 dígitos'
+# Exatamente no limite: aceito (a reprovação vem só do OUTRO teto, apertado de propósito).
+PRAXI_MEMORY_LIMIT=1024Gi PRAXI_CPU_LIMIT=1000m run_case teto-memoria-1tib \
+  '.success == false and (.failure_reason | test("teto do desafio de 1 vCPU") and (test("memória") | not))' "$HERE/descartador"
+PRAXI_CPU_LIMIT=999999.999 PRAXI_MEMORY_LIMIT=128Mi run_case teto-cpu-6-digitos \
+  '.success == false and (.failure_reason | test("teto do desafio de 128 MB") and (test("CPU") | not))' "$HERE/descartador"
 
 SOLVER_DIR="$HERE/legado/participantes" PRAXI_NICKNAME=ninguem \
   run_case sem-compose '.success == false and .functionality_score == 0 and (.failure_reason | test("raiz do repositório") and test("participantes/ninguem/"))'

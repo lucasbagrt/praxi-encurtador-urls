@@ -91,15 +91,16 @@ infra() { log "✗ ERRO DE AMBIENTE: $1"; rm -f "$RESULT_OUT"; exit 70; }
 # Teto de CPU: "1500m" (milicores) ou "1.5" (núcleos). Padrão 1.5. Inválido = erro da plataforma.
 MAX_CPUS="1.5"
 if [[ -n "$CPU_LIMIT_RAW" ]]; then
-  re_milli='^([0-9]+)m$'
-  re_cores='^([0-9]+)(\.([0-9]{1,3}))?$'
+  # Até 6 dígitos na parte inteira (mesma regra do cadastro): sem estouro de aritmética.
+  re_milli='^([0-9]{1,6})m$'
+  re_cores='^([0-9]{1,6})(\.([0-9]{1,3}))?$'
   if [[ "$CPU_LIMIT_RAW" =~ $re_milli ]]; then
     milli=$((10#${BASH_REMATCH[1]}))
   elif [[ "$CPU_LIMIT_RAW" =~ $re_cores ]]; then
     frac="${BASH_REMATCH[3]}000"
     milli=$((10#${BASH_REMATCH[1]} * 1000 + 10#${frac:0:3}))
   else
-    infra "PRAXI_CPU_LIMIT inválido: '$CPU_LIMIT_RAW' (esperado ex.: 1500m ou 1.5)"
+    infra "PRAXI_CPU_LIMIT inválido: '$CPU_LIMIT_RAW' (esperado ex.: 1500m ou 1.5; máx. 6 dígitos na parte inteira)"
   fi
   [[ $milli -gt 0 ]] || infra "PRAXI_CPU_LIMIT tem de ser maior que zero: '$CPU_LIMIT_RAW'"
   # Sem zeros à direita: o jq preserva o literal (1.000) e a mensagem citaria "1.000 vCPU".
@@ -110,14 +111,18 @@ fi
 # Teto de memória: inteiro com sufixo Ki/Mi/Gi (binário), K/M/G (decimal) ou bytes. Padrão 768Mi.
 MAX_MEM_BYTES=$((768 * 1024 * 1024))
 if [[ -n "$MEM_LIMIT_RAW" ]]; then
-  re_mem='^([0-9]+)(Ki|Mi|Gi|K|M|G)?$'
+  # Até 12 dígitos e no máximo 1 TiB (mesma regra do cadastro): a conta nunca estoura int64.
+  re_mem='^([0-9]{1,12})(Ki|Mi|Gi|K|M|G)?$'
   [[ "$MEM_LIMIT_RAW" =~ $re_mem ]] ||
-    infra "PRAXI_MEMORY_LIMIT inválido: '$MEM_LIMIT_RAW' (esperado ex.: 768Mi, 1Gi ou bytes)"
+    infra "PRAXI_MEMORY_LIMIT inválido: '$MEM_LIMIT_RAW' (esperado ex.: 768Mi, 1Gi ou bytes; máx. 12 dígitos)"
   case "${BASH_REMATCH[2]}" in
     Ki) mul=1024 ;; Mi) mul=1048576 ;; Gi) mul=1073741824 ;;
     K) mul=1000 ;; M) mul=1000000 ;; G) mul=1000000000 ;; *) mul=1 ;;
   esac
-  MAX_MEM_BYTES=$((10#${BASH_REMATCH[1]} * mul))
+  mem_n=$((10#${BASH_REMATCH[1]}))
+  [[ $mem_n -le $((1099511627776 / mul)) ]] ||
+    infra "PRAXI_MEMORY_LIMIT muito grande: '$MEM_LIMIT_RAW' (máx. 1 TiB)"
+  MAX_MEM_BYTES=$((mem_n * mul))
   [[ $MAX_MEM_BYTES -gt 0 ]] || infra "PRAXI_MEMORY_LIMIT tem de ser maior que zero: '$MEM_LIMIT_RAW'"
 fi
 
