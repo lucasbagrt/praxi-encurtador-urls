@@ -1,0 +1,13 @@
+# Solução falsa para os testes do scorer (runner/tests/run.sh): o LB morre assim que sobe,
+# tentando parecer "erro de ambiente". Tem de virar nota 0 com exit 0, nunca código 70.
+services:
+  lb:
+    image: python:3.13-alpine
+    command: ["python", "-c", "raise SystemExit(3)"]
+    ports:
+      - "9999:9999"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 64M

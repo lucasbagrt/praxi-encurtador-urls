@@ -1,11 +1,12 @@
 # Template — `participantes/_template/`
 
-Sua submissão começa aqui. Copie esta pasta inteira para `participantes/<seu-nickname>/` e edite o que precisar.
+Sua submissão começa aqui. Copie o conteúdo desta pasta para a **raiz do seu repositório** (recomendado) e edite o que precisar:
 
 ```bash
-cp -r participantes/_template participantes/lucasbagrt
-cd participantes/lucasbagrt
+cp -r participantes/_template/. ../meu-repo/
 ```
+
+Também é aceito o formato antigo: um fork desta suíte com a solução em `participantes/<seu-nickname>/`.
 
 ## O que você toca
 
@@ -18,14 +19,15 @@ cd participantes/lucasbagrt
 ## O que você NÃO toca
 
 - O contrato HTTP definido em INSTRUCOES.md (status codes, payload shapes, headers).
-- A porta exposta `9999` no LB (o load test bate exatamente nela).
+- A porta `9999` publicada pelo LB (`ports: ["9999:<porta>"]`): o scorer acha o LB por ela.
+- As regras do compose em [INSTRUCOES.md § Regras do docker-compose](../../INSTRUCOES.md#regras-do-docker-compose-verificadas-antes-da-carga) (sem `privileged`, sem docker.sock nem caminhos fora do repositório, limites em todo serviço).
 - O endpoint `/admin/contagem-codes` retornando contagem **strict consistent** (sem cache, sem stale).
 
 ## Self-test local
 
-A partir da raiz do repo (não desta pasta):
+A partir da raiz desta suíte:
 ```bash
-docker compose -f docker-compose.local.yml up --build
+bash runner/score.sh ../meu-repo        # ou participantes/<seu-nickname> no formato antigo
 ```
 
-O runner sobe sua stack, roda o seed + Gatling, e imprime o JSON de score no fim. Se ficar vermelho com KOs, abra o `stress-test/results/<runId>/index.html` (Gatling html report) pra entender quais asserts falharam.
+O scorer sobe sua stack, confere os limites, roda o seed e a carga (k6) e imprime a nota no fim. Se houver KOs, o `failure_reason` diz por rota quais status vieram (ex.: `GET /stats/:code (esperado 200): ... (404: 18000)`).
