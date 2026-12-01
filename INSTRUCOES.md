@@ -310,8 +310,8 @@ Todos opcionais; os valores padrão são os públicos. A avaliação oficial pod
 | `PRAXI_STEADY_RPS` / `PRAXI_BURST_RPS` | `1000` / `2000` | taxa alvo; o throughput é medido contra `PRAXI_STEADY_RPS` |
 | `PRAXI_MAX_VUS` / `PRAXI_PRE_VUS` | `1000` / `200` | requisições simultâneas máximas / pré-alocadas no k6 |
 | `PRAXI_REQUEST_TIMEOUT` | `60s` | timeout por requisição |
-| `PRAXI_CPU_LIMIT` | `1.5` | teto da soma de CPU dos serviços: milicores (`1500m`) ou núcleos (`1.5`, até 3 casas). Inválido = código 70 |
-| `PRAXI_MEMORY_LIMIT` | `768Mi` | teto da soma de memória: inteiro com `Ki`/`Mi`/`Gi` (binário), `K`/`M`/`G` (decimal) ou bytes. Espaços em volta são ignorados; vazio = padrão; inválido (ex.: `1.5Gi`, `1 GB`) = código 70 |
+| `PRAXI_CPU_LIMIT` | `1.5` | teto da soma de CPU dos serviços: milicores (`1500m`) ou núcleos (`1.5`, até 3 casas), até 6 dígitos na parte inteira. Inválido = código 70 |
+| `PRAXI_MEMORY_LIMIT` | `768Mi` | teto da soma de memória: inteiro de até 12 dígitos com `Ki`/`Mi`/`Gi` (binário), `K`/`M`/`G` (decimal) ou bytes, no máximo 1 TiB. Espaços em volta são ignorados; vazio = padrão; inválido (ex.: `1.5Gi`, `1 GB`) = código 70 |
 | `PRAXI_SAMPLE_SHARE` | `0.02` | fração dos codes criados na carga que a auditoria reconfere (redirect e clicks) |
 | `PRAXI_HEALTH_TIMEOUT_S` | `60` | espera pela saúde da API |
 | `PRAXI_SOLVER_CPUSET` / `PRAXI_LOADGEN_CPUSET` | automático | núcleos da solução / do gerador (ex.: `0-1` / `2-3`). Sem eles: `0-1` e `2-(N-1)` se o daemon tiver ≥ 4 CPUs; senão, compartilhado |
