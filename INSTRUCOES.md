@@ -258,7 +258,7 @@ Se 2, 3 ou 4 falhar, as duas notas são **divididas por 2** e a avaliação cont
 
 ### Erro de ambiente (código de saída 70)
 
-O `score.sh` só termina com **código 70 e sem resultado** quando a causa está fora do controle do participante, e isso só é verificado **antes** de qualquer código ou compose da solução rodar: Docker indisponível, imagens do k6/jq que não baixam, avaliação oficial sem núcleos para isolar gerador e solução. Depois do `up`, nem falha do próprio gerador (criar o contêiner do k6, copiar arquivos) vira 70, porque a solução pode provocá-la, por exemplo enchendo o disco. A plataforma trata o 70 como falha dela: a submissão mostra "o ambiente de avaliação falhou (plataforma)" e **não desconta cota**.
+O `score.sh` só termina com **código 70 e sem resultado** quando a causa está fora do controle do participante, e isso só é verificado **antes** de qualquer código ou compose da solução rodar: Docker indisponível, imagens do k6/jq que não baixam, ou a plataforma exige CPU dedicada (`PRAXI_REQUIRE_ISOLATED_CPU=1`) e não há núcleos para isolar gerador e solução. Depois do `up`, nem falha do próprio gerador (criar o contêiner do k6, copiar arquivos) vira 70, porque a solução pode provocá-la, por exemplo enchendo o disco. A plataforma trata o 70 como falha dela: a submissão mostra "o ambiente de avaliação falhou (plataforma)" e **não desconta cota**.
 
 Tudo o que acontece depois de o stack subir e que a solução possa causar é **falha da submissão** (reprovação com `failure_reason`, ou nota reduzida com `warnings`) e código 0: compose inválido, limites, build quebrado, API que não fica saudável, que morre, que trava o seed, que estoura memória, que satura, que derruba o gerador (o k6 termina sem resultado) ou que não volta depois do reinício. Os testes do scorer têm um caso (`sabotador`) cujo LB morre ao subir justamente para tentar parecer erro de ambiente; o esperado é nota 0 com código 0.
 
@@ -278,7 +278,7 @@ bash runner/score.sh ../meu-repo     # pasta com o docker-compose.yml da soluç�
 
 **Onde fica o seu compose.** O recomendado é o `docker-compose.yml` (ou `compose.yml`/`compose.yaml`) **na raiz do seu repositório**. Também vale o formato antigo, de fork desta suíte: `participantes/<seu-nickname>/docker-compose.yml`. Sem argumento, o scorer procura nessa ordem: `PRAXI_PARTICIPANT_DIR`, a raiz do repositório e `participantes/<nickname>/`. Na avaliação oficial o comando é só `bash runner/score.sh`, e o compose é procurado na raiz do repositório submetido e depois em `participantes/<seu-nickname>/`. Se não estiver em nenhum dos dois, a solução é reprovada com uma mensagem que diz onde ele era esperado.
 
-Sobe a sua stack, confere limites, roda o seed e os 3 minutos de carga, reinicia a stack, audita, imprime a nota e as métricas, grava `praxi-result.json` na raiz da suíte e derruba a stack (~5–7 min com o build). Com 4 CPUs ou mais no Docker (no Docker Desktop: Settings → Resources) a execução é **isolada** (solução nos núcleos 0-1, gerador nos demais). Com menos, ela é **compartilhada** e o scorer avisa no log: a nota de performance tende a sair menor. A avaliação oficial nunca roda compartilhada: sem núcleos para isolar, ela falha como erro de infraestrutura em vez de dar nota.
+Sobe a sua stack, confere limites, roda o seed e os 3 minutos de carga, reinicia a stack, audita, imprime a nota e as métricas, grava `praxi-result.json` na raiz da suíte e derruba a stack (~5–7 min com o build). Com 4 CPUs ou mais no Docker (no Docker Desktop: Settings → Resources) a execução é **isolada** (solução nos núcleos 0-1, gerador nos demais). Com menos, ela é **compartilhada** e o scorer avisa no log: a nota de performance tende a sair menor. **A avaliação oficial em produção exige CPU dedicada** (a plataforma define `PRAXI_REQUIRE_ISOLATED_CPU=1`): sem núcleos para isolar, ela sai com erro de plataforma (código 70, sem nota, cota devolvida, nova tentativa) antes de subir a sua solução. Sem essa variável (treino local, ambiente de desenvolvimento), a execução compartilhada é avaliada normalmente, com `cpu_isolated: 0` e um aviso em `warnings` dizendo que a medição não teve CPU dedicada.
 
 **Windows sem bash** (PowerShell/cmd; não confere limites e não isola CPU):
 
@@ -311,6 +311,7 @@ Todos opcionais; os valores padrão são os públicos. A avaliação oficial pod
 | `PRAXI_SAMPLE_SHARE` | `0.02` | fração dos codes criados na carga que a auditoria reconfere (redirect e clicks) |
 | `PRAXI_HEALTH_TIMEOUT_S` | `60` | espera pela saúde da API |
 | `PRAXI_SOLVER_CPUSET` / `PRAXI_LOADGEN_CPUSET` | automático | núcleos da solução / do gerador (ex.: `0-1` / `2-3`). Sem eles: `0-1` e `2-(N-1)` se o daemon tiver ≥ 4 CPUs; senão, compartilhado |
+| `PRAXI_REQUIRE_ISOLATED_CPU` | — | `1` = execução compartilhada vira erro de plataforma (código 70) em vez de nota; a produção define, o treino local não |
 | `PRAXI_PROJECT` | `praxi-encurtador` | nome do projeto compose (troque para rodar em paralelo com outra stack) |
 | `RESULT_FILE` | `./praxi-result.json` | onde gravar o resultado (a plataforma define) |
 | `SKIP_TEARDOWN` | `0` | `1` mantém a stack no ar depois (debug) |

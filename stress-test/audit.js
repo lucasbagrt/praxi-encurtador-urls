@@ -130,6 +130,8 @@ function score(a) {
     kos += k;
     if (k > 0) problems.push(`${LABEL[op]}: ${k}/${o + k} KO (${parts.join(', ')})`);
   }
+  if (!CPU_ISOLATED)
+    problems.push('medição sem CPU dedicada: o gerador de carga disputou CPU com a solução, então a nota de performance tende a sair menor');
   const dropped = m('dropped_iterations');
   if (dropped > 0) problems.push(`${dropped} requisições não enviadas no horário (API saturada, >${P.maxVus} em voo)`);
   kos += dropped;

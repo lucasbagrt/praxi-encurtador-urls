@@ -23,8 +23,8 @@
 #   0   gravou resultado. Inclui TODA falha da solução: compose inválido, limites, build
 #       quebrado, API que não sobe, que trava ou que derruba o gerador -> nota 0 + motivo.
 #   70  erro de AMBIENTE, só em checagens PRÉVIAS, antes de qualquer código ou compose do
-#       participante rodar (Docker indisponível, imagens do k6/jq indisponíveis, avaliação
-#       oficial sem núcleos para isolar). Depois do `up` nada sai com 70, nem falha do k6:
+#       participante rodar (Docker indisponível, imagens do k6/jq indisponíveis, ou
+#       PRAXI_REQUIRE_ISOLATED_CPU=1 sem núcleos para isolar). Depois do `up` nada sai com 70, nem falha do k6:
 #       a solução pode provocá-la (ex.: enchendo o disco). NÃO grava resultado; a plataforma não
 #       desconta cota. A causa vai para stderr (failure_log do dono).
 #   outro  bug do próprio scorer (set -e antes de a solução subir)
@@ -174,8 +174,10 @@ else
   log "⚠ AVISO: execução COMPARTILHADA. O daemon tem $NCPU CPU(s) (mínimo 4 para isolar) e nenhum"
   log "⚠ PRAXI_SOLVER_CPUSET/PRAXI_LOADGEN_CPUSET foi definido: o gerador de carga disputa CPU com a"
   log "⚠ solução e a nota de performance tende a sair MENOR do que numa máquina isolada."
-  if [[ "$MODE" == official ]]; then
-    infra "avaliação oficial exige execução isolada: o daemon tem $NCPU CPU(s); configure TestRunner:SolverCpuset/LoadGenCpuset"
+  # A plataforma de produção define PRAXI_REQUIRE_ISOLATED_CPU=1: nota oficial só com CPU
+  # dedicada. Sem a variável (treino, pilha de desenvolvimento) avalia e avisa em warnings.
+  if [[ "${PRAXI_REQUIRE_ISOLATED_CPU:-}" == 1 ]]; then
+    infra "PRAXI_REQUIRE_ISOLATED_CPU=1 e a execução não pode ser isolada: o daemon tem $NCPU CPU(s) e PRAXI_SOLVER_CPUSET/PRAXI_LOADGEN_CPUSET não foram definidos juntos"
   fi
 fi
 

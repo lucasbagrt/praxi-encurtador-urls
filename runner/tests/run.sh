@@ -9,9 +9,10 @@
 #   descartador:       correto, mas 503 rápido em 20%              -> performance <= 30 e latência 0
 #   sem-cliques-carga: correto, mas não conta cliques dos codes da carga -> success: true,
 #                      nota reduzida à metade pela auditoria, motivo em warnings
+#   sem-isolamento:    PRAXI_REQUIRE_ISOLATED_CPU=1 sem núcleos isolados -> código 70 antes de subir
 #   sabotador:         o LB morre ao subir (tenta parecer erro de ambiente) -> exit 0, nota 0
 #                      (formato antigo: participantes/<nickname>/, sem argumento)
-# Em todos os casos o score.sh tem de sair com 0 e gravar resultado. success: false só quando a
+# Fora sem-isolamento, o score.sh tem de sair com 0 e gravar resultado. success: false só quando a
 # suíte reprova (notas 0, failure_reason); nota válida = success: true, avisos em warnings.
 set -uo pipefail
 
@@ -52,10 +53,23 @@ SOLVER_DIR="$HERE/legado/participantes" PRAXI_NICKNAME=ninguem \
   run_case sem-compose '.success == false and .functionality_score == 0 and (.failure_reason | test("raiz do repositório") and test("participantes/ninguem/"))'
 SOLVER_DIR="$HERE/sem-armazenamento" run_case sem-armazenamento '.success == false and .functionality_score <= 20'
 run_case anel '.success == false and .functionality_score <= 20' "$HERE/anel"
-PRAXI_SAMPLE_SHARE=0.3 run_case sem-cliques-carga \
-  '.success == true and .failure_reason == null and (.warnings[0] | test("auditoria depois do reinício divergiu") and test("codes amostrados da carga")) and .functionality_score <= 50' \
+# Roda compartilhada (só PRAXI_SOLVER_CPUSET) e sem PRAXI_REQUIRE_ISOLATED_CPU: avalia e avisa.
+PRAXI_SAMPLE_SHARE=0.3 PRAXI_SOLVER_CPUSET=0-1 run_case sem-cliques-carga \
+  '.success == true and .failure_reason == null and (.warnings[0] | test("auditoria depois do reinício divergiu") and test("codes amostrados da carga")) and .functionality_score <= 50 and .metrics.extra.cpu_isolated == 0 and any(.warnings[]; test("sem CPU dedicada"))' \
   "$HERE/sem-cliques-carga"
 run_case descartador '.success == true and .failure_reason == null and (.warnings | length > 0) and .performance_score <= 30 and .metrics.extra.latency_score == 0' "$HERE/descartador"
+# CPU dedicada exigida (produção) e só PRAXI_SOLVER_CPUSET definido: código 70, sem resultado,
+# antes de subir a solução.
+rm -f "$OUT/sem-isolamento.json"
+PRAXI_REQUIRE_ISOLATED_CPU=1 PRAXI_SOLVER_CPUSET=0-1 RESULT_FILE="$OUT/sem-isolamento.json" \
+  bash "$ROOT/runner/score.sh" "$HERE/descartador" >"$OUT/sem-isolamento.log" 2>&1
+rc=$?
+if [[ $rc -eq 70 && ! -e "$OUT/sem-isolamento.json" ]] && ! grep -q 'Subindo a solução' "$OUT/sem-isolamento.log"; then
+  echo "ok    sem-isolamento  código 70, sem resultado, solução não subiu"
+else
+  echo "FALHA sem-isolamento  rc=$rc (esperado 70 sem resultado)"; fails=$((fails + 1))
+fi
+
 SOLVER_DIR="$HERE/legado" PRAXI_NICKNAME=sabotador \
   run_case sabotador '.success == false and .functionality_score == 0 and .performance_score == 0 and (.failure_reason | length > 0)'
 

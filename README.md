@@ -40,7 +40,7 @@ Todo caminho do `runner/score.sh`. `success: true` = avaliação válida com not
 
 | Situação | Código de saída | `success` | Nota | Texto |
 |---|---|---|---|---|
-| Docker inacessível, imagem do k6/jq indisponível, avaliação oficial sem núcleos para isolar (checagens antes de qualquer coisa do participante rodar) | 70 | — (sem resultado) | — (cota devolvida) | só no log do dono |
+| Docker inacessível, imagem do k6/jq indisponível, ou `PRAXI_REQUIRE_ISOLATED_CPU=1` (produção) sem núcleos para isolar gerador e solução (checagens antes de qualquer coisa do participante rodar) | 70 | — (sem resultado) | — (cota devolvida) | só no log do dono |
 | `docker-compose.yml` não encontrado (raiz do repositório nem `participantes/<nickname>/`, ou a pasta indicada) | 0 | `false` | 0/0 | `failure_reason` |
 | `docker compose config` falha | 0 | `false` | 0/0 | `failure_reason` |
 | Limite de CPU/memória ausente, ilegível ou acima de 1,5 vCPU / 768 MB | 0 | `false` | 0/0 | `failure_reason` |
@@ -53,6 +53,7 @@ Todo caminho do `runner/score.sh`. `success: true` = avaliação válida com not
 | Persistência: mais de 0,5% dos codes conferidos não redirecionam depois do reinício limpo, ou a API não volta | 0 | `false` | 0/0 | `failure_reason` (+ KOs da carga em `warnings`) |
 | Auditoria depois do reinício diverge: contagem de codes, soma de `clicks` (seed ou amostra da carga) ou `/stats` inválido | 0 | `true` | calculada e **dividida por 2** | `warnings`: o que foi comparado, quanto divergiu e que a nota foi reduzida à metade |
 | Carga com KOs por rota ou requisições não enviadas no horário | 0 | `true` | calculada | `warnings` (uma frase por rota) |
+| Execução sem CPU dedicada, sem `PRAXI_REQUIRE_ISOLATED_CPU` (treino local, desenvolvimento) | 0 | `true` | calculada, `cpu_isolated: 0` | `warnings`: a medição não teve CPU dedicada |
 | Tudo certo | 0 | `true` | calculada | `warnings: []` |
 
 Com `success: true`, `failure_reason` é sempre `null`.
