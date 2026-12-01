@@ -11,7 +11,8 @@
 #   4. senão: nota 0 com a mensagem de onde o arquivo era esperado.
 #
 # Etapas:
-#   1. docker compose config  -> verifica limites (<= 1,5 vCPU e 768 MB no total)
+#   1. docker compose config  -> verifica limites (soma <= PRAXI_CPU_LIMIT / PRAXI_MEMORY_LIMIT,
+#                                o teto do cadastro do desafio; sem elas, 1,5 vCPU e 768Mi)
 #   2. override gerado         -> cpuset da solução, sem portas publicadas no host
 #   3. docker compose up -d --build
 #   4. k6 (grafana/k6) na rede do compose: saúde, seed + verificação, carga de 3 min
@@ -36,9 +37,14 @@ set -euo pipefail
 
 K6_IMAGE="${PRAXI_K6_IMAGE:-grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8}"
 JQ_IMAGE="ghcr.io/jqlang/jq:1.8.1@sha256:4f34c6d23f4b1372ac789752cc955dc67c2ae177eb1b5860b75cdc5091ce6f91"
-MAX_CPUS="1.5"
-MAX_MEM_BYTES=$((768 * 1024 * 1024))
 LB_PORT=9999
+# Teto de recursos do desafio (fonte única: o cadastro na plataforma, que exporta as duas
+# variáveis). Lido aqui, validado nas checagens prévias e removido do ambiente.
+# O cadastro não valida o formato: espaços em volta são ignorados; vazio = padrão.
+trim() { local x="$1"; x="${x#"${x%%[![:space:]]*}"}"; printf '%s' "${x%"${x##*[![:space:]]}"}"; }
+CPU_LIMIT_RAW="$(trim "${PRAXI_CPU_LIMIT:-}")"
+MEM_LIMIT_RAW="$(trim "${PRAXI_MEMORY_LIMIT:-}")"
+unset PRAXI_CPU_LIMIT PRAXI_MEMORY_LIMIT
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PARTICIPANT_DIR="${1:-${PRAXI_PARTICIPANT_DIR:-}}"
@@ -81,6 +87,39 @@ write_result() {  # write_result <functionality> <performance> <failure_reason>
 }
 reject() { log "✗ $1"; write_result 0 0 "$1"; exit 0; }
 infra() { log "✗ ERRO DE AMBIENTE: $1"; rm -f "$RESULT_OUT"; exit 70; }
+
+# Teto de CPU: "1500m" (milicores) ou "1.5" (núcleos). Padrão 1.5. Inválido = erro da plataforma.
+MAX_CPUS="1.5"
+if [[ -n "$CPU_LIMIT_RAW" ]]; then
+  re_milli='^([0-9]+)m$'
+  re_cores='^([0-9]+)(\.([0-9]{1,3}))?$'
+  if [[ "$CPU_LIMIT_RAW" =~ $re_milli ]]; then
+    milli=$((10#${BASH_REMATCH[1]}))
+  elif [[ "$CPU_LIMIT_RAW" =~ $re_cores ]]; then
+    frac="${BASH_REMATCH[3]}000"
+    milli=$((10#${BASH_REMATCH[1]} * 1000 + 10#${frac:0:3}))
+  else
+    infra "PRAXI_CPU_LIMIT inválido: '$CPU_LIMIT_RAW' (esperado ex.: 1500m ou 1.5)"
+  fi
+  [[ $milli -gt 0 ]] || infra "PRAXI_CPU_LIMIT tem de ser maior que zero: '$CPU_LIMIT_RAW'"
+  # Sem zeros à direita: o jq preserva o literal (1.000) e a mensagem citaria "1.000 vCPU".
+  frac="$(printf '%03d' $((milli % 1000)))"
+  while [[ "$frac" == *0 ]]; do frac="${frac%0}"; done
+  MAX_CPUS="$((milli / 1000))${frac:+.$frac}"
+fi
+# Teto de memória: inteiro com sufixo Ki/Mi/Gi (binário), K/M/G (decimal) ou bytes. Padrão 768Mi.
+MAX_MEM_BYTES=$((768 * 1024 * 1024))
+if [[ -n "$MEM_LIMIT_RAW" ]]; then
+  re_mem='^([0-9]+)(Ki|Mi|Gi|K|M|G)?$'
+  [[ "$MEM_LIMIT_RAW" =~ $re_mem ]] ||
+    infra "PRAXI_MEMORY_LIMIT inválido: '$MEM_LIMIT_RAW' (esperado ex.: 768Mi, 1Gi ou bytes)"
+  case "${BASH_REMATCH[2]}" in
+    Ki) mul=1024 ;; Mi) mul=1048576 ;; Gi) mul=1073741824 ;;
+    K) mul=1000 ;; M) mul=1000000 ;; G) mul=1000000000 ;; *) mul=1 ;;
+  esac
+  MAX_MEM_BYTES=$((10#${BASH_REMATCH[1]} * mul))
+  [[ $MAX_MEM_BYTES -gt 0 ]] || infra "PRAXI_MEMORY_LIMIT tem de ser maior que zero: '$MEM_LIMIT_RAW'"
+fi
 
 docker info >/dev/null 2>&1 || infra "Docker não está acessível"
 # Imagens do avaliador: baixadas ANTES de qualquer coisa do participante rodar.
@@ -146,8 +185,8 @@ limits=$(jqx -r --argjson maxcpu "$MAX_CPUS" --argjson maxmem "$MAX_MEM_BYTES" '
   | ([ $svcs[] | (.cpu // 0) * .rep ] | add // 0) as $cpu
   | ([ $svcs[] | (.mem // 0) * .rep ] | add // 0) as $mem
   | $missing
-    + (if $cpu > $maxcpu + 1e-9 then ["total de CPU \($cpu * 1000 | round / 1000) vCPU > \($maxcpu)"] else [] end)
-    + (if $mem > $maxmem then ["total de memória \($mem / 1048576 | round) MB > 768 MB"] else [] end)
+    + (if $cpu > $maxcpu + 1e-9 then ["total de CPU \($cpu * 1000 | round / 1000) vCPU > teto do desafio de \($maxcpu) vCPU"] else [] end)
+    + (if $mem > $maxmem then ["total de memória \($mem / 1048576 * 100 | round / 100) MB > teto do desafio de \($maxmem / 1048576 * 100 | round / 100) MB"] else [] end)
   | join("; ")' <"$WORK/compose.json") || reject "não foi possível ler os limites de recursos do compose"
 [[ -z "$limits" ]] || reject "limites de recursos: $limits"
 

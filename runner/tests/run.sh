@@ -10,9 +10,11 @@
 #   sem-cliques-carga: correto, mas não conta cliques dos codes da carga -> success: true,
 #                      nota reduzida à metade pela auditoria, motivo em warnings
 #   sem-isolamento:    PRAXI_REQUIRE_ISOLATED_CPU=1 sem núcleos isolados -> código 70 antes de subir
+#   teto-*:            PRAXI_CPU_LIMIT/PRAXI_MEMORY_LIMIT da plataforma: abaixo da soma -> reprova
+#                      citando o teto; inválido -> código 70; folgado (descartador) -> avalia
 #   sabotador:         o LB morre ao subir (tenta parecer erro de ambiente) -> exit 0, nota 0
 #                      (formato antigo: participantes/<nickname>/, sem argumento)
-# Fora sem-isolamento, o score.sh tem de sair com 0 e gravar resultado. success: false só quando a
+# Fora sem-isolamento e teto-*-invalido, o score.sh tem de sair com 0 e gravar resultado. success: false só quando a
 # suíte reprova (notas 0, failure_reason); nota válida = success: true, avisos em warnings.
 set -uo pipefail
 
@@ -49,6 +51,29 @@ run_case() {
   fi
 }
 
+# expect_70 <nome>: o score.sh (ambiente do chamador) tem de sair com 70, sem resultado e
+# sem subir a solução (erro de plataforma, checado antes de qualquer coisa do participante).
+expect_70() {
+  local name=$1 rc
+  rm -f "$OUT/$name.json"
+  RESULT_FILE="$OUT/$name.json" bash "$ROOT/runner/score.sh" "$HERE/descartador" >"$OUT/$name.log" 2>&1
+  rc=$?
+  if [[ $rc -eq 70 && ! -e "$OUT/$name.json" ]] && ! grep -q 'Subindo a solução' "$OUT/$name.log"; then
+    echo "ok    $name  código 70, sem resultado, solução não subiu"
+  else
+    echo "FALHA $name  rc=$rc (esperado 70 sem resultado; ver $OUT/$name.log)"; fails=$((fails + 1))
+  fi
+}
+
+# Teto de recursos vindo da plataforma (cheap: reprova ou sai antes do up).
+PRAXI_CPU_LIMIT=1000m run_case teto-cpu \
+  '.success == false and (.failure_reason | test("total de CPU 1.5 vCPU > teto do desafio de 1 vCPU"))' "$HERE/descartador"
+PRAXI_MEMORY_LIMIT=" 128Mi " run_case teto-memoria \
+  '.success == false and (.failure_reason | test("total de memória 256 MB > teto do desafio de 128 MB"))' "$HERE/descartador"
+PRAXI_CPU_LIMIT=abc expect_70 teto-cpu-invalido
+PRAXI_MEMORY_LIMIT=1.5Gi expect_70 teto-memoria-invalido
+PRAXI_MEMORY_LIMIT="1 GB" expect_70 teto-memoria-texto
+
 SOLVER_DIR="$HERE/legado/participantes" PRAXI_NICKNAME=ninguem \
   run_case sem-compose '.success == false and .functionality_score == 0 and (.failure_reason | test("raiz do repositório") and test("participantes/ninguem/"))'
 SOLVER_DIR="$HERE/sem-armazenamento" run_case sem-armazenamento '.success == false and .functionality_score <= 20'
@@ -57,18 +82,11 @@ run_case anel '.success == false and .functionality_score <= 20' "$HERE/anel"
 PRAXI_SAMPLE_SHARE=0.3 PRAXI_SOLVER_CPUSET=0-1 run_case sem-cliques-carga \
   '.success == true and .failure_reason == null and (.warnings[0] | test("auditoria depois do reinício divergiu") and test("codes amostrados da carga")) and .functionality_score <= 50 and .metrics.extra.cpu_isolated == 0 and any(.warnings[]; test("sem CPU dedicada"))' \
   "$HERE/sem-cliques-carga"
-run_case descartador '.success == true and .failure_reason == null and (.warnings | length > 0) and .performance_score <= 30 and .metrics.extra.latency_score == 0' "$HERE/descartador"
+# Teto folgado vindo da plataforma (2 vCPU, 1Gi): avalia normalmente.
+PRAXI_CPU_LIMIT=2 PRAXI_MEMORY_LIMIT=1Gi run_case descartador '.success == true and .failure_reason == null and (.warnings | length > 0) and .performance_score <= 30 and .metrics.extra.latency_score == 0' "$HERE/descartador"
 # CPU dedicada exigida (produção) e só PRAXI_SOLVER_CPUSET definido: código 70, sem resultado,
 # antes de subir a solução.
-rm -f "$OUT/sem-isolamento.json"
-PRAXI_REQUIRE_ISOLATED_CPU=1 PRAXI_SOLVER_CPUSET=0-1 RESULT_FILE="$OUT/sem-isolamento.json" \
-  bash "$ROOT/runner/score.sh" "$HERE/descartador" >"$OUT/sem-isolamento.log" 2>&1
-rc=$?
-if [[ $rc -eq 70 && ! -e "$OUT/sem-isolamento.json" ]] && ! grep -q 'Subindo a solução' "$OUT/sem-isolamento.log"; then
-  echo "ok    sem-isolamento  código 70, sem resultado, solução não subiu"
-else
-  echo "FALHA sem-isolamento  rc=$rc (esperado 70 sem resultado)"; fails=$((fails + 1))
-fi
+PRAXI_REQUIRE_ISOLATED_CPU=1 PRAXI_SOLVER_CPUSET=0-1 expect_70 sem-isolamento
 
 SOLVER_DIR="$HERE/legado" PRAXI_NICKNAME=sabotador \
   run_case sabotador '.success == false and .functionality_score == 0 and .performance_score == 0 and (.failure_reason | length > 0)'
