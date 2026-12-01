@@ -40,10 +40,10 @@ Todo caminho do `runner/score.sh`. `success: true` = avaliação válida com not
 
 | Situação | Código de saída | `success` | Nota | Texto |
 |---|---|---|---|---|
-| Docker inacessível, imagem do k6/jq indisponível, ou `PRAXI_REQUIRE_ISOLATED_CPU=1` (produção) sem núcleos para isolar gerador e solução (checagens antes de qualquer coisa do participante rodar) | 70 | — (sem resultado) | — (cota devolvida) | só no log do dono |
+| Docker inacessível, imagem do k6/jq indisponível, `PRAXI_REQUIRE_ISOLATED_CPU=1` (produção) sem núcleos para isolar gerador e solução, ou `PRAXI_CPU_LIMIT`/`PRAXI_MEMORY_LIMIT` inválidos (checagens antes de qualquer coisa do participante rodar) | 70 | — (sem resultado) | — (cota devolvida) | só no log do dono |
 | `docker-compose.yml` não encontrado (raiz do repositório nem `participantes/<nickname>/`, ou a pasta indicada) | 0 | `false` | 0/0 | `failure_reason` |
 | `docker compose config` falha | 0 | `false` | 0/0 | `failure_reason` |
-| Limite de CPU/memória ausente, ilegível ou acima de 1,5 vCPU / 768 MB | 0 | `false` | 0/0 | `failure_reason` |
+| Limite de CPU/memória ausente, ilegível ou soma acima do teto do desafio (`PRAXI_CPU_LIMIT`/`PRAXI_MEMORY_LIMIT` da plataforma; padrão 1,5 vCPU / 768 MB) | 0 | `false` | 0/0 | `failure_reason` citando o teto efetivo |
 | Nenhum serviço publica a porta 9999 | 0 | `false` | 0/0 | `failure_reason` |
 | `docker compose up` falha (build quebrado, imagem inexistente...) | 0 | `false` | 0/0 | `failure_reason` |
 | API não responde 2xx em `GET /admin/contagem-codes` em 60 s | 0 | `false` | 0/0 | `failure_reason` |
@@ -72,7 +72,7 @@ Mínimo: 1 LB + 2 instâncias da API + 1 banco persistente. Cache (Redis, in-mem
 
 ## Budget do docker-compose
 
-**Total ≤ 1.5 vCPU + 768 MB** somando TODOS os serviços. Sugestão de partição em [INSTRUCOES.md § Restrições](./INSTRUCOES.md#restrições-obrigatórias).
+**Total ≤ 1.5 vCPU + 768 MB** somando TODOS os serviços (ou o teto do cadastro do desafio na plataforma, se diferente). Sugestão de partição em [INSTRUCOES.md § Restrições](./INSTRUCOES.md#restrições-obrigatórias).
 
 ## Atribuição
 

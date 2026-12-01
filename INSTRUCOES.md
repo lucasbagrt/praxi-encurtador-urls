@@ -115,6 +115,8 @@ Cache opcional (Redis recomendado, mas qualquer coisa cabe se respeitar o budget
 
 **Total ≤ 1.5 vCPU + 768 MB** somando TODOS os serviços. Use `deploy.resources.limits` no docker-compose. O scorer soma os limites declarados e dá nota 0 se faltar limite em algum serviço ou se o total passar do envelope.
 
+**O teto que vale é o do cadastro do desafio na plataforma** (o mesmo que aparece na página do desafio). A plataforma o entrega ao scorer em `PRAXI_CPU_LIMIT` e `PRAXI_MEMORY_LIMIT`; no treino local, sem essas variáveis, valem 1,5 vCPU e 768 MB. A mensagem de reprovação cita o teto efetivo.
+
 Sugestão de partição (você pode trocar livremente desde que o total esteja dentro do envelope):
 
 | Serviço | CPU | RAM |
@@ -145,7 +147,7 @@ Recusado, com o motivo no resultado da submissão:
 O lint avalia o modelo de `docker compose --profile '*' config` (todos os profiles ativos), até 4 níveis de pasta.
 
 O scorer exige ainda:
-- **todo** serviço com limite de CPU e de memória (`deploy.resources.limits.cpus`/`memory`, ou `cpus`/`mem_limit`); a soma (multiplicada por `deploy.replicas`) tem de ficar em **≤ 1,5 vCPU e ≤ 768 MB**. Fora disso: nota 0 e o motivo no `failure_reason`;
+- **todo** serviço com limite de CPU e de memória (`deploy.resources.limits.cpus`/`memory`, ou `cpus`/`mem_limit`); a soma (multiplicada por `deploy.replicas`) tem de ficar **≤ teto do desafio** (padrão 1,5 vCPU e 768 MB; ver "Budget de recursos"). Fora disso: nota 0 e o motivo no `failure_reason`;
 - **um** serviço publicando a porta **9999** (`ports: ["9999:<porta interna>"]`): é o load balancer que recebe a carga.
 
 Na avaliação o scorer aplica por cima do seu compose um override que (1) fixa todos os seus serviços nos mesmos núcleos de CPU (`cpuset`), separados dos núcleos do gerador de carga, (2) iguala `memswap_limit` ao limite de memória de cada serviço (sem swap além do orçamento) e (3) remove as portas publicadas no host: o k6 entra na rede do seu compose e fala direto com `http://<serviço do LB>:<porta interna>`. Não dependa de IP nem de porta do host. Evite `container_name`: ele é permitido, mas colide se duas stacks rodarem no mesmo Docker.
@@ -258,7 +260,7 @@ Se 2, 3 ou 4 falhar, as duas notas são **divididas por 2** e a avaliação cont
 
 ### Erro de ambiente (código de saída 70)
 
-O `score.sh` só termina com **código 70 e sem resultado** quando a causa está fora do controle do participante, e isso só é verificado **antes** de qualquer código ou compose da solução rodar: Docker indisponível, imagens do k6/jq que não baixam, ou a plataforma exige CPU dedicada (`PRAXI_REQUIRE_ISOLATED_CPU=1`) e não há núcleos para isolar gerador e solução. Depois do `up`, nem falha do próprio gerador (criar o contêiner do k6, copiar arquivos) vira 70, porque a solução pode provocá-la, por exemplo enchendo o disco. A plataforma trata o 70 como falha dela: a submissão mostra "o ambiente de avaliação falhou (plataforma)" e **não desconta cota**.
+O `score.sh` só termina com **código 70 e sem resultado** quando a causa está fora do controle do participante, e isso só é verificado **antes** de qualquer código ou compose da solução rodar: Docker indisponível, imagens do k6/jq que não baixam, a plataforma exige CPU dedicada (`PRAXI_REQUIRE_ISOLATED_CPU=1`) e não há núcleos para isolar gerador e solução, ou o teto de recursos do desafio (`PRAXI_CPU_LIMIT`/`PRAXI_MEMORY_LIMIT`) veio inválido. Depois do `up`, nem falha do próprio gerador (criar o contêiner do k6, copiar arquivos) vira 70, porque a solução pode provocá-la, por exemplo enchendo o disco. A plataforma trata o 70 como falha dela: a submissão mostra "o ambiente de avaliação falhou (plataforma)" e **não desconta cota**.
 
 Tudo o que acontece depois de o stack subir e que a solução possa causar é **falha da submissão** (reprovação com `failure_reason`, ou nota reduzida com `warnings`) e código 0: compose inválido, limites, build quebrado, API que não fica saudável, que morre, que trava o seed, que estoura memória, que satura, que derruba o gerador (o k6 termina sem resultado) ou que não volta depois do reinício. Os testes do scorer têm um caso (`sabotador`) cujo LB morre ao subir justamente para tentar parecer erro de ambiente; o esperado é nota 0 com código 0.
 
@@ -308,6 +310,8 @@ Todos opcionais; os valores padrão são os públicos. A avaliação oficial pod
 | `PRAXI_STEADY_RPS` / `PRAXI_BURST_RPS` | `1000` / `2000` | taxa alvo; o throughput é medido contra `PRAXI_STEADY_RPS` |
 | `PRAXI_MAX_VUS` / `PRAXI_PRE_VUS` | `1000` / `200` | requisições simultâneas máximas / pré-alocadas no k6 |
 | `PRAXI_REQUEST_TIMEOUT` | `60s` | timeout por requisição |
+| `PRAXI_CPU_LIMIT` | `1.5` | teto da soma de CPU dos serviços: milicores (`1500m`) ou núcleos (`1.5`, até 3 casas). Inválido = código 70 |
+| `PRAXI_MEMORY_LIMIT` | `768Mi` | teto da soma de memória: inteiro com `Ki`/`Mi`/`Gi` (binário), `K`/`M`/`G` (decimal) ou bytes. Espaços em volta são ignorados; vazio = padrão; inválido (ex.: `1.5Gi`, `1 GB`) = código 70 |
 | `PRAXI_SAMPLE_SHARE` | `0.02` | fração dos codes criados na carga que a auditoria reconfere (redirect e clicks) |
 | `PRAXI_HEALTH_TIMEOUT_S` | `60` | espera pela saúde da API |
 | `PRAXI_SOLVER_CPUSET` / `PRAXI_LOADGEN_CPUSET` | automático | núcleos da solução / do gerador (ex.: `0-1` / `2-3`). Sem eles: `0-1` e `2-(N-1)` se o daemon tiver ≥ 4 CPUs; senão, compartilhado |
